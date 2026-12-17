@@ -11,6 +11,7 @@ Modelo de colas fluido (no mide servidores reales):
 - Los reintentos de un cable multiplican la carga del tick siguiente según el error anterior.
 - El circuit breaker, si el destino falló, deja pasar solo una sonda y el resto falla rápido.
 - Un timeout en el cable acota la espera de quien llama. El destino sigue con el trabajo ya aceptado.
+- Una falla programada vale entre su inicio y su fin. Si dos se pisan, gana la más severa.
 """
 
 from __future__ import annotations
@@ -31,7 +32,9 @@ def step(design: Design, state: dict[str, Any] | None, dt: float) -> dict[str, A
     design = _sanitize(design)
     st = _copy_state(state)
     nodes = {n.id: n for n in design.nodes}
-    faults = {n.id: n.fault for n in design.nodes}
+    now = round(float(st.get("time") or 0.0) + dt, 4)
+    st["time"] = now
+    faults, edge_extra, schedule_view = _scheduled(design, now)
     outgoing: dict[str, list[DesignEdge]] = {n.id: [] for n in design.nodes}
     for edge in design.edges:
         outgoing[edge.source].append(edge)
@@ -43,7 +46,7 @@ def step(design: Design, state: dict[str, Any] | None, dt: float) -> dict[str, A
         for node in design.nodes
     }
     _flag_dead_ends(design, nodes, faults, outgoing, arrivals, metrics)
-    e2e = _end_to_end(design, nodes, faults, outgoing, metrics, st)
+    e2e = _end_to_end(design, nodes, faults, outgoing, metrics, st, edge_extra)
     _paint_clients(design, metrics, e2e)
     _update_memory(design, metrics, st)
 
@@ -65,6 +68,7 @@ def step(design: Design, state: dict[str, Any] | None, dt: float) -> dict[str, A
             "bottleneck_id": bottleneck_id,
         },
         "model_note": MODEL_NOTE,
+        "schedule": schedule_view,
     }
 
 
@@ -86,6 +90,7 @@ def _copy_state(state: dict[str, Any] | None) -> dict[str, Any]:
         "backlog": {k: float(v) for k, v in dict(raw.get("backlog") or {}).items()},
         "prev_error": {k: float(v) for k, v in dict(raw.get("prev_error") or {}).items()},
         "breakers": {k: dict(v) for k, v in dict(raw.get("breakers") or {}).items()},
+        "time": float(raw.get("time") or 0.0),
     }
 
 
@@ -98,6 +103,102 @@ def _healthy(node: DesignNode, fault: FaultModel) -> int:
     if fault.mode == "degraded":
         return max(0, count - max(0, int(fault.replicas_killed)))
     return count
+
+
+def _scheduled(design: Design, now: float):
+    """Static faults stay. A schedule applies only inside its window. The harsher one wins."""
+    faults: dict[str, FaultModel] = {}
+    active: list[dict[str, str]] = []
+    overlaps: list[dict[str, str]] = []
+    names = {node.id: node.name for node in design.nodes}
+
+    def claim_note(target_id: str, winner: FaultModel, loser: FaultModel) -> None:
+        if _severity(loser)[0] <= 0 or _severity(loser) >= _severity(winner):
+            return
+        overlaps.append(
+            {
+                "target_id": target_id,
+                "target_name": names.get(target_id, target_id),
+                "winner": winner.mode,
+                "loser": loser.mode,
+            }
+        )
+
+    for node in design.nodes:
+        claims: list[tuple[str, FaultModel]] = []
+        if node.fault.mode != "ok":
+            claims.append(("fixed", node.fault))
+        for item in design.schedules:
+            if item.target != "node" or item.target_id != node.id or item.kind == "latency":
+                continue
+            if not _open_window(item.start_s, item.duration_s, now):
+                continue
+            claims.append(
+                (
+                    item.id,
+                    FaultModel(mode=item.kind, slow_factor=item.slow_factor, replicas_killed=item.replicas_killed),
+                )
+            )
+            active.append({"id": item.id, "target_id": node.id, "target_name": node.name, "kind": item.kind})
+        if not claims:
+            faults[node.id] = node.fault
+            continue
+        winner = max(claims, key=lambda pair: _severity(pair[1]))
+        faults[node.id] = winner[1]
+        for _, fault in claims:
+            claim_note(node.id, winner[1], fault)
+
+    edge_extra: dict[str, float] = {}
+    grouped: dict[str, list] = {}
+    edge_names = {
+        edge.id: f"{names.get(edge.source, edge.source)} → {names.get(edge.target, edge.target)}"
+        for edge in design.edges
+    }
+    for item in design.schedules:
+        if item.target != "edge" or item.kind != "latency":
+            continue
+        if not _open_window(item.start_s, item.duration_s, now):
+            continue
+        grouped.setdefault(item.target_id, []).append(item)
+        active.append(
+            {
+                "id": item.id,
+                "target_id": item.target_id,
+                "target_name": edge_names.get(item.target_id, item.target_id),
+                "kind": "latency",
+            }
+        )
+    for edge_id, group in grouped.items():
+        winner = max(group, key=lambda item: float(item.extra_latency_ms))
+        edge_extra[edge_id] = max(0.0, float(winner.extra_latency_ms))
+        for item in group:
+            if item.id == winner.id or float(item.extra_latency_ms) >= float(winner.extra_latency_ms):
+                continue
+            overlaps.append(
+                {
+                    "target_id": edge_id,
+                    "target_name": edge_names.get(edge_id, edge_id),
+                    "winner": "latency",
+                    "loser": "latency",
+                }
+            )
+    return faults, edge_extra, {"time_s": now, "active": active, "overlaps": overlaps}
+
+
+def _open_window(start_s: float, duration_s: float, now: float) -> bool:
+    start = max(0.0, float(start_s))
+    duration = max(0.0, float(duration_s))
+    return duration > 0 and start <= now < start + duration
+
+
+def _severity(fault: FaultModel) -> tuple[int, float]:
+    if fault.mode == "down":
+        return (4, 1)
+    if fault.mode == "degraded":
+        return (3, float(fault.replicas_killed))
+    if fault.mode == "slow":
+        return (2, float(fault.slow_factor))
+    return (0, 0)
 
 
 def _dead(node: DesignNode, fault: FaultModel) -> bool:
@@ -482,7 +583,7 @@ def _public_node(metrics: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _end_to_end(design, nodes, faults, outgoing, metrics, st) -> dict[str, float]:
+def _end_to_end(design, nodes, faults, outgoing, metrics, st, edge_extra) -> dict[str, float]:
     offered = design.workload.rps
     sources = [n for n in design.nodes if n.type == "traffic"]
     if not sources:
@@ -528,10 +629,11 @@ def _end_to_end(design, nodes, faults, outgoing, metrics, st) -> dict[str, float
     def edge_cost(edge: DesignEdge, read_w: float, write_w: float, seen: set[str]):
         child = cost(edge.target, read_w, write_w, seen)
         open_breaker = edge.circuit_breaker and bool(st["breakers"].get(edge.id, {}).get("open"))
+        added = float(edge_extra.get(edge.id, 0.0))
         if open_breaker:
             return _cap_timeout(
-                0.95 * 5 + 0.05 * child[0],
-                0.95 * 8 + 0.05 * child[1],
+                0.95 * 5 + 0.05 * child[0] + added,
+                0.95 * 8 + 0.05 * child[1] + added,
                 0.95 + 0.05 * child[2],
                 edge.timeout_ms,
             )
@@ -542,7 +644,12 @@ def _end_to_end(design, nodes, faults, outgoing, metrics, st) -> dict[str, float
             logical = child[2] ** (1 + retries)
         else:
             logical = child[2]
-        return _cap_timeout(child[0] * (1 + extra), child[1] * (1 + extra), logical, edge.timeout_ms)
+        return _cap_timeout(
+            child[0] * (1 + extra) + added,
+            child[1] * (1 + extra) + added,
+            logical,
+            edge.timeout_ms,
+        )
 
     def _split_cost(edges, read_w, write_w, seen, local):
         if not edges:

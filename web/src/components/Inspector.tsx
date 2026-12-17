@@ -1,6 +1,6 @@
 import { ms, pct, rps } from "../format";
 import { usePrefs } from "../prefs";
-import type { ArchEdge, ArchNode, Snapshot } from "../types";
+import type { ArchEdge, ArchNode, Schedule, Snapshot } from "../types";
 
 type Props = {
   node?: ArchNode;
@@ -10,6 +10,8 @@ type Props = {
   onEdge: (id: string, patch: (edge: ArchEdge) => ArchEdge) => void;
   onDeleteNode: (id: string) => void;
   onDeleteEdge: (id: string) => void;
+  schedules: Schedule[];
+  onSchedules: (schedules: Schedule[]) => void;
 };
 
 export function Inspector(props: Props) {
@@ -37,8 +39,24 @@ export function Inspector(props: Props) {
         )}
         <p className="assumption">{t.assumption}</p>
       </section>
-      {props.node && <NodeForm node={props.node} onNode={props.onNode} onDelete={props.onDeleteNode} />}
-      {!props.node && props.edge && <EdgeForm edge={props.edge} onEdge={props.onEdge} onDelete={props.onDeleteEdge} />}
+      {props.node && (
+        <NodeForm
+          node={props.node}
+          onNode={props.onNode}
+          onDelete={props.onDeleteNode}
+          schedules={props.schedules.filter((item) => item.target === "node" && item.target_id === props.node?.id)}
+          onSchedules={(next) => props.onSchedules(mergeSchedules(props.schedules, props.node?.id ?? "", "node", next))}
+        />
+      )}
+      {!props.node && props.edge && (
+        <EdgeForm
+          edge={props.edge}
+          onEdge={props.onEdge}
+          onDelete={props.onDeleteEdge}
+          schedules={props.schedules.filter((item) => item.target === "edge" && item.target_id === props.edge?.id)}
+          onSchedules={(next) => props.onSchedules(mergeSchedules(props.schedules, props.edge?.id ?? "", "edge", next))}
+        />
+      )}
       {!props.node && !props.edge && (
         <section>
           <p className="kicker">{t.howToRead}</p>
@@ -67,10 +85,14 @@ function NodeForm({
   node,
   onNode,
   onDelete,
+  schedules,
+  onSchedules,
 }: {
   node: ArchNode;
   onNode: Props["onNode"];
   onDelete: (id: string) => void;
+  schedules: Schedule[];
+  onSchedules: (schedules: Schedule[]) => void;
 }) {
   const { t } = usePrefs();
   const config = node.data.config;
@@ -164,6 +186,20 @@ function NodeForm({
           )}
         </>
       )}
+      {node.data.kind !== "traffic" && (
+        <ScheduleEditor
+          items={schedules}
+          kinds={["down", "slow", "degraded"]}
+          addLabel={t.addFault}
+          onChange={onSchedules}
+          onAdd={() =>
+            onSchedules([
+              ...schedules,
+              freshSchedule("node", node.id, "slow"),
+            ])
+          }
+        />
+      )}
       <button type="button" className="ghost" onClick={() => onDelete(node.id)}>
         {t.removeBox}
       </button>
@@ -175,10 +211,14 @@ function EdgeForm({
   edge,
   onEdge,
   onDelete,
+  schedules,
+  onSchedules,
 }: {
   edge: ArchEdge;
   onEdge: Props["onEdge"];
   onDelete: (id: string) => void;
+  schedules: Schedule[];
+  onSchedules: (schedules: Schedule[]) => void;
 }) {
   const { t } = usePrefs();
   const data = edge.data ?? { reads: true, writes: true, retries: 0, circuit_breaker: false, timeout_ms: 0 };
@@ -207,10 +247,101 @@ function EdgeForm({
         {t.breaker}
       </label>
       <p className="quiet">{t.breakerHint}</p>
+      <ScheduleEditor
+        items={schedules}
+        kinds={["latency"]}
+        addLabel={t.addLatency}
+        onChange={onSchedules}
+        onAdd={() => onSchedules([...schedules, freshSchedule("edge", edge.id, "latency")])}
+      />
       <button type="button" className="ghost" onClick={() => onDelete(edge.id)}>
         {t.removeWire}
       </button>
     </section>
+  );
+}
+
+function mergeSchedules(all: Schedule[], targetId: string, target: Schedule["target"], next: Schedule[]) {
+  return [...all.filter((item) => item.target !== target || item.target_id !== targetId), ...next];
+}
+
+function freshSchedule(target: Schedule["target"], targetId: string, kind: Schedule["kind"]): Schedule {
+  return {
+    id: `s-${Math.random().toString(36).slice(2, 8)}`,
+    target,
+    target_id: targetId,
+    kind,
+    start_s: 20,
+    duration_s: 15,
+    slow_factor: 4,
+    replicas_killed: 1,
+    extra_latency_ms: 200,
+  };
+}
+
+function ScheduleEditor({
+  items,
+  kinds,
+  addLabel,
+  onChange,
+  onAdd,
+}: {
+  items: Schedule[];
+  kinds: Schedule["kind"][];
+  addLabel: string;
+  onChange: (items: Schedule[]) => void;
+  onAdd: () => void;
+}) {
+  const { t } = usePrefs();
+  const update = (id: string, patch: Partial<Schedule>) =>
+    onChange(items.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+  return (
+    <div className="schedules">
+      <p className="kicker">{t.scheduled}</p>
+      {items.map((item) => (
+        <div key={item.id} className="schedule">
+          {kinds.length > 1 && (
+            <label>
+              {t.fault}
+              <select value={item.kind} onChange={(event) => update(item.id, { kind: event.target.value as Schedule["kind"] })}>
+                {kinds.map((kind) => (
+                  <option key={kind} value={kind}>
+                    {t.faultKind(kind)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <NumberField label={t.startsAt} value={item.start_s} onChange={(start_s) => update(item.id, { start_s: Math.max(0, start_s) })} />
+          <NumberField label={t.lasts} value={item.duration_s} onChange={(duration_s) => update(item.id, { duration_s: Math.max(0, duration_s) })} />
+          {item.kind === "slow" && (
+            <Stepper label={t.slower} value={item.slow_factor} min={2} max={12} onChange={(slow_factor) => update(item.id, { slow_factor })} />
+          )}
+          {item.kind === "degraded" && (
+            <Stepper
+              label={t.replicasOut}
+              value={item.replicas_killed}
+              min={1}
+              max={12}
+              onChange={(replicas_killed) => update(item.id, { replicas_killed })}
+            />
+          )}
+          {item.kind === "latency" && (
+            <NumberField
+              label={t.extraLatency}
+              value={item.extra_latency_ms}
+              onChange={(extra_latency_ms) => update(item.id, { extra_latency_ms: Math.max(0, extra_latency_ms) })}
+            />
+          )}
+          <button type="button" className="icon" onClick={() => onChange(items.filter((current) => current.id !== item.id))} aria-label={t.deleteNamed(t.faultKind(item.kind))}>
+            ×
+          </button>
+        </div>
+      ))}
+      <button type="button" className="ghost" onClick={onAdd}>
+        {addLabel}
+      </button>
+    </div>
   );
 }
 

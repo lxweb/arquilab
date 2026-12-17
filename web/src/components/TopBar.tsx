@@ -1,6 +1,6 @@
 import { pct, rps, seconds } from "../format";
 import { usePrefs } from "../prefs";
-import type { Snapshot, Workload } from "../types";
+import type { Schedule, Snapshot, Workload } from "../types";
 
 type Props = {
   group: string;
@@ -19,6 +19,7 @@ type Props = {
   onReset: () => void;
   onSpeed: (speed: number) => void;
   onBreak: () => void;
+  schedules: Schedule[];
   onSave: () => void;
   onExport: () => void;
   onImport: (file: File) => void;
@@ -101,6 +102,7 @@ export function TopBar(props: Props) {
           </span>
         )}
         {props.error && <span className="hot">{shortError(props.error)}</span>}
+        <ScheduleRead time={props.snap?.schedule?.time_s ?? props.time} schedules={props.schedules} snap={props.snap} />
       </div>
       <div className="file-actions">
         <button type="button" className="primary" onClick={props.onSave}>
@@ -139,6 +141,23 @@ export function TopBar(props: Props) {
         </button>
       </div>
     </header>
+  );
+}
+
+function ScheduleRead({ time, schedules, snap }: { time: number; schedules: Schedule[]; snap: Snapshot | null }) {
+  const { t } = usePrefs();
+  if (schedules.length === 0) return null;
+  const active = schedules.some((item) => item.duration_s > 0 && item.start_s <= time && time < item.start_s + item.duration_s);
+  const end = Math.max(...schedules.map((item) => item.start_s + Math.max(0, item.duration_s)));
+  const phase = active ? t.phaseBroken : time >= end ? t.phaseBack : t.phaseHealthy;
+  const running = (snap?.schedule?.active ?? []).map((item) => `${item.target_name} · ${t.faultKind(item.kind)}`).join(", ");
+  const notes = (snap?.schedule?.overlaps ?? []).map((item) => t.overlap(item.target_name, t.faultKind(item.winner), t.faultKind(item.loser)));
+  return (
+    <span>
+      {phase}
+      {running ? ` · ${running}` : ""}
+      {notes.length > 0 ? ` · ${notes.join(" ")}` : ""}
+    </span>
   );
 }
 

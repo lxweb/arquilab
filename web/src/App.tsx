@@ -21,7 +21,7 @@ import { TopBar } from "./components/TopBar";
 import { applyLocalFix, breakDesign, edgeDefaults, fromDesign, makeNode, toDesign } from "./design";
 import { caseTitle } from "./format";
 import { LiveContext } from "./live";
-import type { ArchEdge, ArchNode, DesignPayload, Fix, HomePayload, KindInfo, Origin, Workload } from "./types";
+import type { ArchEdge, ArchNode, DesignPayload, Fix, HomePayload, KindInfo, Origin, Schedule, Workload } from "./types";
 import { usePrefs } from "./prefs";
 import { useSim } from "./useSim";
 
@@ -48,6 +48,7 @@ function Workbench() {
   const [story, setStory] = useState("");
   const [notice, setNotice] = useState("");
   const [fix, setFix] = useState<Fix | null>(null);
+  const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [savedId, setSavedId] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [bootError, setBootError] = useState<string | null>(null);
@@ -66,7 +67,7 @@ function Workbench() {
     story,
     fix,
   });
-  payloadRef.current = toDesign(name, nodes, edges, workload, story, fix);
+  payloadRef.current = toDesign(name, nodes, edges, workload, story, fix, schedules);
   const sim = useSim(() => payloadRef.current, t.simFail);
   const openRef = useRef<(design: DesignPayload, asSaved: boolean, next: Origin) => void>(() => {});
   const playTimer = useRef(0);
@@ -90,6 +91,7 @@ function Workbench() {
     setStory(design.story || "");
     setNotice("");
     setFix(design.fix ?? null);
+    setSchedules(design.schedules ?? []);
     setOrigin(next);
     originRef.current = next;
     loaded.current = next;
@@ -258,6 +260,7 @@ function Workbench() {
             recoverAfter.current = null;
             sim.reset();
           }}
+          schedules={schedules}
           onSave={() => void save()}
           onExport={exportJson}
           onImport={(file) => void guard(() => importJson(file))}
@@ -292,6 +295,8 @@ function Workbench() {
           snap={sim.snap}
           onNode={(id, patch) => setNodes((current) => current.map((node) => (node.id === id ? patch(node) : node)))}
           onEdge={(id, patch) => setEdges((current) => current.map((edge) => (edge.id === id ? patch(edge) : edge)))}
+          schedules={schedules}
+          onSchedules={setSchedules}
           onDeleteNode={removeNode}
           onDeleteEdge={(id) => {
             setEdges((current) => current.filter((edge) => edge.id !== id));
@@ -418,6 +423,7 @@ function Workbench() {
     setStory(t.blankStory);
     setNotice("");
     setFix(null);
+    setSchedules([]);
     setSavedId(null);
     setViewToken((value) => value + 1);
     recoverAfter.current = null;
@@ -450,7 +456,7 @@ function Workbench() {
   }
 
   async function save() {
-    const payload = toDesign(name, nodes, edges, workload, story, fix);
+    const payload = toDesign(name, nodes, edges, workload, story, fix, schedules);
     try {
       const stored = savedId ? await updateDesign(savedId, payload) : await createDesign(payload);
       const id = stored.id ?? null;
@@ -472,7 +478,7 @@ function Workbench() {
   }
 
   function exportJson() {
-    const payload = toDesign(name, nodes, edges, workload, story, fix);
+    const payload = toDesign(name, nodes, edges, workload, story, fix, schedules);
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -493,6 +499,7 @@ function Workbench() {
         workload: raw.workload ?? { rps: 100, read_ratio: 0.9 },
         story: raw.story || "",
         fix: raw.fix ?? null,
+        schedules: raw.schedules ?? [],
       });
       if (!stored.id) throw new Error(t.saveFail);
       setHome(await remember("project", stored.id));

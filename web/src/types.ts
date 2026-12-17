@@ -75,6 +75,18 @@ export type Fix = {
   edges: Record<string, Partial<EdgeData>>;
 };
 
+export type Schedule = {
+  id: string;
+  target: "node" | "edge";
+  target_id: string;
+  kind: "down" | "slow" | "degraded" | "latency";
+  start_s: number;
+  duration_s: number;
+  slow_factor: number;
+  replicas_killed: number;
+  extra_latency_ms: number;
+};
+
 export type DesignPayload = {
   id?: string | null;
   slug?: string | null;
@@ -101,6 +113,7 @@ export type DesignPayload = {
   workload: Workload;
   story: string;
   fix: Fix | null;
+  schedules?: Schedule[];
   updated_at?: string | null;
 };
 
@@ -167,6 +180,11 @@ export type Snapshot = {
     bottleneck_id: string | null;
   };
   model_note: string;
+  schedule?: {
+    time_s: number;
+    active: Array<{ id: string; target_id: string; target_name: string; kind: string }>;
+    overlaps: Array<{ target_id: string; target_name: string; winner: string; loser: string }>;
+  };
 };
 
 export const EMPTY_FAULT: Fault = { mode: "ok", slow_factor: 4, replicas_killed: 1 };

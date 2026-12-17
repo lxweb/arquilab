@@ -65,6 +65,20 @@ class DesignEdge(BaseModel):
     timeout_ms: float = 0
 
 
+class Schedule(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+    target: Literal["node", "edge"]
+    target_id: str
+    kind: Literal["down", "slow", "degraded", "latency"]
+    start_s: float = 0
+    duration_s: float = 10
+    slow_factor: float = 4
+    replicas_killed: int = 1
+    extra_latency_ms: float = 100
+
+
 class Workload(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -109,6 +123,7 @@ class Design(BaseModel):
     workload: Workload = Field(default_factory=Workload)
     story: str = ""
     fix: Fix | None = None
+    schedules: list[Schedule] = Field(default_factory=list)
     updated_at: str | None = None
 
 

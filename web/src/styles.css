@@ -250,6 +250,16 @@ button.on, button.play { box-shadow: inset 0 0 0 1px rgba(26, 22, 18, 0.25); }
 .saved-row button:first-child { flex: 1; text-align: left; }
 .icon { padding: 0.2rem 0.55rem; }
 .ghost { margin-top: 8px; }
+.schedules { margin-top: 12px; }
+.schedule {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
 
 .canvas { grid-area: canvas; min-width: 0; min-height: 0; position: relative; }
 .react-flow { background: transparent; }

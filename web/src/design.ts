@@ -1,4 +1,4 @@
-import type { ArchEdge, ArchNode, DesignPayload, EdgeData, Fix, Kind, KindInfo, Workload } from "./types";
+import type { ArchEdge, ArchNode, DesignPayload, EdgeData, Fix, Kind, KindInfo, Schedule, Workload } from "./types";
 import { EMPTY_FAULT } from "./types";
 
 export function fromDesign(design: DesignPayload): { nodes: ArchNode[]; edges: ArchEdge[] } {
@@ -39,6 +39,7 @@ export function toDesign(
   workload: Workload,
   story: string,
   fix: Fix | null,
+  schedules: Schedule[] = [],
 ): DesignPayload {
   return {
     name: name.trim() || "Sin nombre",
@@ -64,6 +65,7 @@ export function toDesign(
     workload,
     story,
     fix,
+    schedules,
   };
 }
 

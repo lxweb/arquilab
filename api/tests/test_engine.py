@@ -2,7 +2,7 @@ import pytest
 
 from app.catalog import apply_fix, cache_frio, incidents, replica_caida, templates, tormenta, web_cache
 from app.engine import step
-from app.schemas import Design, DesignEdge, DesignNode, FaultModel, NodeConfig, Workload
+from app.schemas import Design, DesignEdge, DesignNode, FaultModel, NodeConfig, Schedule, Workload
 
 
 def run(design: Design, ticks: int = 12, dt: float = 0.2):
@@ -309,6 +309,62 @@ def test_zero_timeout_keeps_the_wait():
     snap = run(design, ticks=4)
     assert snap["global"]["p50_ms"] > 700
     assert snap["global"]["error_rate"] < 0.05
+
+
+def _at(snaps, moment: float):
+    return next(snap for snap in snaps if abs(snap["schedule"]["time_s"] - moment) < 1e-6)
+
+
+def test_scheduled_slow_rises_and_falls():
+    design = chain(app={"latency_ms": 20, "capacity_rps": 500}, workload={"rps": 30})
+    design.schedules = [
+        Schedule(id="s1", target="node", target_id="api", kind="slow", start_s=1, duration_s=1, slow_factor=8)
+    ]
+    snaps = trace(design, ticks=16)
+    before, during, after = _at(snaps, 0.8), _at(snaps, 1.2), _at(snaps, 2.2)
+    assert before["global"]["p50_ms"] < 40
+    assert before["schedule"]["active"] == []
+    assert during["global"]["p50_ms"] > 100
+    assert during["schedule"]["active"][0]["kind"] == "slow"
+    assert after["global"]["p50_ms"] < 40
+    assert after["schedule"]["active"] == []
+
+
+def test_overlapping_faults_keep_the_harsher_one():
+    design = chain(app={"latency_ms": 20, "capacity_rps": 500}, workload={"rps": 30})
+    design.schedules = [
+        Schedule(id="slow", target="node", target_id="api", kind="slow", start_s=0, duration_s=2, slow_factor=6),
+        Schedule(id="down", target="node", target_id="api", kind="down", start_s=0.4, duration_s=0.4),
+    ]
+    snaps = trace(design, ticks=12)
+    early, fallen, later = _at(snaps, 0.2), _at(snaps, 0.6), _at(snaps, 1.2)
+    assert early["nodes"]["api"]["status"] != "down"
+    assert early["global"]["p50_ms"] > 80
+    assert early["schedule"]["overlaps"] == []
+    assert fallen["nodes"]["api"]["throughput_rps"] == 0
+    assert fallen["schedule"]["overlaps"][0]["winner"] == "down"
+    assert fallen["schedule"]["overlaps"][0]["loser"] == "slow"
+    assert later["nodes"]["api"]["status"] != "down"
+    assert later["global"]["p50_ms"] > 80
+
+
+def test_scheduled_wire_latency_comes_and_goes():
+    design = chain(app={"latency_ms": 20, "capacity_rps": 500}, workload={"rps": 20})
+    design.schedules = [
+        Schedule(
+            id="lag",
+            target="edge",
+            target_id="e1",
+            kind="latency",
+            start_s=0.4,
+            duration_s=0.6,
+            extra_latency_ms=300,
+        )
+    ]
+    snaps = trace(design, ticks=10)
+    assert _at(snaps, 0.2)["global"]["p50_ms"] < 40
+    assert _at(snaps, 0.6)["global"]["p50_ms"] > 300
+    assert _at(snaps, 1.2)["global"]["p50_ms"] < 40
 
 
 def test_loose_timeout_does_not_fail_a_fast_call():
