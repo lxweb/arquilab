@@ -120,6 +120,13 @@ const messages = {
     easy: (pct: number) => `Parte fácil ${pct}%`,
     planSteps: "Pasos del plan",
     prefix: (pct: number) => `Prefijo ${pct}%`,
+    cost: "Costo",
+    costRun: "Calcular",
+    costStudy: "El estudio no lleva precios.",
+    costNote:
+      "Lista local del 17 dic 2026. 730 horas encendido, una región por nube, sin alta disponibilidad ni salida de datos. La base suma 20 GB que el dibujo no tiene. La caché es el nodo más chico. El tamaño del servicio sale de 100 req/s por vCPU.",
+    costOmit: "CDN e índice quedan afuera: el dibujo no dice bytes ni el tamaño del índice.",
+    perMonth: (usd: string) => `${usd} / mes`,
     whatItDoes: "Qué hace",
     hints: {
       name: "Cómo se llama en el canvas y en el ensayo.",
@@ -348,6 +355,13 @@ const messages = {
     easy: (pct: number) => `Easy share ${pct}%`,
     planSteps: "Plan steps",
     prefix: (pct: number) => `Prefix ${pct}%`,
+    cost: "Cost",
+    costRun: "Calculate",
+    costStudy: "Study cases do not show prices.",
+    costNote:
+      "Local list from 17 Dec 2026. 730 hours always on, one region per cloud, no high availability and no data leaving the region. The database adds 20 GB the drawing does not have. The cache is the smallest node. Service size comes from 100 req/s per vCPU.",
+    costOmit: "CDN and index are left out: the drawing does not say bytes or the index size.",
+    perMonth: (usd: string) => `${usd} / month`,
     whatItDoes: "What it does",
     hints: {
       name: "What it is called on the canvas and in the run.",

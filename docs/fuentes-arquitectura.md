@@ -279,7 +279,7 @@ Fuente: [cuotas](https://docs.aws.amazon.com/apigateway/latest/developerguide/li
 
 ## Qué queda afuera a propósito
 
-- El precio en dólares. Cambia por región y por día. Cada ficha enlaza la página donde está.
+- El precio en dólares, en este cuaderno. Cambia por región y por día. La lista que usa el laboratorio está en `api/app/prices.json`, con la fecha de lectura, y no se copia acá.
 - La tabla completa de nodos de ElastiCache y la matriz de regiones de PostgreSQL en Azure. Están en los enlaces, y copiarlas las deja viejas el día que el proveedor agrega un SKU.
 - Cualquier número de Apple sobre el camino de un request de usuario. No apareció en una fuente de Apple.
 - Los resúmenes de terceros. Si un dato no está en la página citada, no está en este archivo.

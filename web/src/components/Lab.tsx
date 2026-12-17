@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { compareDesigns, rampDesign, sweepDesign, type TrialPoint } from "../api";
+import { compareDesigns, estimateCost, rampDesign, sweepDesign, type CostCloud, type TrialPoint } from "../api";
 import { pct, rps } from "../format";
 import { usePrefs } from "../prefs";
 import type { DesignPayload, Objective } from "../types";
@@ -8,9 +8,10 @@ type Props = {
   design: DesignPayload;
   objective: Objective | null;
   onObjective: (objective: Objective | null) => void;
+  showCost: boolean;
 };
 
-export function Lab({ design, objective, onObjective }: Props) {
+export function Lab({ design, objective, onObjective, showCost }: Props) {
   const { t } = usePrefs();
   const [report, setReport] = useState("");
   const [points, setPoints] = useState<TrialPoint[]>([]);
@@ -21,6 +22,8 @@ export function Lab({ design, objective, onObjective }: Props) {
   const [step, setStep] = useState(0.2);
   const [base, setBase] = useState<DesignPayload | null>(null);
   const [busy, setBusy] = useState(false);
+  const [cost, setCost] = useState<CostCloud[] | null>(null);
+  const [costError, setCostError] = useState("");
 
   async function run(task: () => Promise<void>) {
     setBusy(true);
@@ -172,6 +175,51 @@ export function Lab({ design, objective, onObjective }: Props) {
           }
         />
       </label>
+      <p className="kicker">{t.cost}</p>
+      {!showCost && <p className="quiet">{t.costStudy}</p>}
+      {showCost && (
+        <>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              void run(async () => {
+                setCostError("");
+                try {
+                  const result = await estimateCost(design);
+                  setCost(result.clouds);
+                } catch (err) {
+                  setCost(null);
+                  setCostError(err instanceof Error ? err.message : "error");
+                }
+              })
+            }
+          >
+            {t.costRun}
+          </button>
+          {costError && <p className="hot">{costError}</p>}
+          {cost && (
+            <>
+              <p className="quiet">{t.costNote}</p>
+              <ul className="lab-points">
+                {cost.map((cloud) => (
+                  <li key={cloud.id}>
+                    <strong>{cloud.id === "google" ? "Google Cloud" : cloud.id === "azure" ? "Azure" : "AWS"} · {cloud.region}</strong> {t.perMonth(`$${cloud.total_usd.toFixed(2)}`)}
+                    <ul>
+                      {cloud.lines.map((line) => (
+                        <li key={`${cloud.id}-${line.name}-${line.sku}`}>
+                          {line.name}: ${line.usd.toFixed(2)} · {line.sku}
+                        </li>
+                      ))}
+                    </ul>
+                    {cloud.omitted.length > 0 && <span>{t.costOmit}</span>}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </>
+      )}
     </section>
   );
 }

@@ -1,0 +1,62 @@
+{
+  "read_on": "2026-12-17",
+  "hours_per_month": 730,
+  "disk_gb": 20,
+  "aws": {
+    "region": "us-east-1",
+    "fargate_vcpu_hour": 0.04048,
+    "fargate_gb_hour": 0.004445,
+    "db": [
+      {"id": "db.t4g.micro", "hour": 0.016, "up_to_rps": 80},
+      {"id": "db.t4g.small", "hour": 0.032, "up_to_rps": 200},
+      {"id": "db.m7g.large", "hour": 0.168, "up_to_rps": null}
+    ],
+    "db_gp3_gb_month": 0.115,
+    "cache_id": "cache.t4g.micro",
+    "cache_hour": 0.016,
+    "sqs_free_requests": 1000000,
+    "sqs_per_request": 0.0000004,
+    "alb_hour": 0.0225,
+    "alb_lcu_hour": 0.008,
+    "http_api_per_request": 0.000001
+  },
+  "google": {
+    "region": "us-central1",
+    "run_vcpu_second": 0.000018,
+    "run_gib_second": 0.000002,
+    "sql_vcpu_hour": 0.0413,
+    "sql_gib_hour": 0.007,
+    "sql_ssd_gib_hour": 0.000232877,
+    "sql": [
+      {"id": "1 vCPU / 3.75 GiB", "vcpu": 1, "gib": 3.75, "up_to_rps": 80},
+      {"id": "2 vCPU / 8 GiB", "vcpu": 2, "gib": 8, "up_to_rps": 200},
+      {"id": "4 vCPU / 16 GiB", "vcpu": 4, "gib": 16, "up_to_rps": null}
+    ],
+    "redis_basic_m1_gib_hour": 0.049,
+    "redis_gib": 1,
+    "pubsub_free_gib": 10,
+    "pubsub_per_tib": 40,
+    "api_free_calls": 2000000,
+    "api_per_million": 3,
+    "api_per_million_after": 1.5,
+    "api_after_calls": 1000000000
+  },
+  "azure": {
+    "region": "eastus",
+    "aca_vcpu_second": 0.000024,
+    "aca_gib_second": 0.000003,
+    "aca_per_million_requests": 0.4,
+    "db": [
+      {"id": "B1ms", "hour": 0.017, "up_to_rps": 80},
+      {"id": "B2s", "hour": 0.068, "up_to_rps": 200},
+      {"id": "Standard_D2ds_v5", "hour": 0.178, "up_to_rps": null}
+    ],
+    "db_gb_month": 0.115,
+    "redis_id": "Basic C0",
+    "redis_hour": 0.022,
+    "sb_per_million_ops": 0.05,
+    "appgw_hour": 0.2,
+    "apim_hour": 0.20548,
+    "apim_per_10k": 0.03
+  }
+}

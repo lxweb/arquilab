@@ -465,6 +465,7 @@ function Workbench() {
             rememberEdit();
             setObjective(next);
           }}
+          showCost={origin.kind !== "study"}
           onDeleteNode={removeNode}
           onDeleteEdge={(id) => {
             rememberEdit();

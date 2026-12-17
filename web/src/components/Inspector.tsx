@@ -17,6 +17,7 @@ type Props = {
   design: DesignPayload;
   objective: Objective | null;
   onObjective: (objective: Objective | null) => void;
+  showCost: boolean;
 };
 
 export function Inspector(props: Props) {
@@ -52,7 +53,7 @@ export function Inspector(props: Props) {
         )}
         <p className="assumption">{t.assumption}</p>
       </section>
-      <Lab design={props.design} objective={props.objective} onObjective={props.onObjective} />
+      <Lab design={props.design} objective={props.objective} onObjective={props.onObjective} showCost={props.showCost} />
       {props.node && (
         <NodeForm
           node={props.node}

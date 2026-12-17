@@ -6,6 +6,7 @@ from fastapi.responses import Response
 
 from app.catalog import apply_fix, find_blueprint, incidents, kinds, study_slugs, templates
 from app.copybook import normalize, text
+from app.cost import estimate
 from app.engine import step
 from app.experiments import compare, ramp, settle, sweep, verdict
 from app.iac import bundle
@@ -209,6 +210,11 @@ def simulate_compare(body: dict):
     before = Design.model_validate(body["before"])
     after = Design.model_validate(body["after"])
     return compare(before, settle(before), after, settle(after))
+
+
+@app.post("/api/cost")
+def design_cost(design: Design):
+    return estimate(design)
 
 
 @app.post("/api/export/iac")

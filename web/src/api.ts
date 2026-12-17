@@ -121,6 +121,16 @@ export function compareDesigns(before: DesignPayload, after: DesignPayload) {
   });
 }
 
+export type CostLine = { name: string; sku: string; usd: number };
+export type CostCloud = { id: string; region: string; total_usd: number; lines: CostLine[]; omitted: string[] };
+
+export function estimateCost(design: DesignPayload) {
+  return request<{ read_on: string; hours_per_month: number; clouds: CostCloud[] }>("/api/cost", {
+    method: "POST",
+    body: JSON.stringify(design),
+  });
+}
+
 export async function downloadIac(design: DesignPayload) {
   const response = await fetch("/api/export/iac", {
     method: "POST",
