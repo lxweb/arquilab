@@ -285,3 +285,35 @@ def test_blueprints_survive_a_short_run():
 def test_step_is_deterministic():
     design = web_cache()
     assert run(design, ticks=7)["global"] == run(design, ticks=7)["global"]
+
+
+def test_wire_timeout_caps_the_caller_and_keeps_the_callee_busy():
+    slow = chain(app={"latency_ms": 800, "capacity_rps": 100, "max_queue": 40}, workload={"rps": 40})
+    waiting = run(slow, ticks=6)
+    assert waiting["global"]["p50_ms"] > 700
+    assert waiting["global"]["error_rate"] < 0.05
+
+    capped = slow.model_copy(deep=True)
+    capped.edges[0].timeout_ms = 50
+    snap = run(capped, ticks=6)
+    assert snap["global"]["p50_ms"] <= 50
+    assert snap["global"]["p95_ms"] <= 50
+    assert snap["global"]["error_rate"] > 0.9
+    assert snap["nodes"]["api"]["p50_ms"] > 700
+    assert snap["nodes"]["api"]["utilization"] == pytest.approx(waiting["nodes"]["api"]["utilization"], abs=0.02)
+
+
+def test_zero_timeout_keeps_the_wait():
+    design = chain(app={"latency_ms": 800, "capacity_rps": 500}, workload={"rps": 20})
+    design.edges[0].timeout_ms = 0
+    snap = run(design, ticks=4)
+    assert snap["global"]["p50_ms"] > 700
+    assert snap["global"]["error_rate"] < 0.05
+
+
+def test_loose_timeout_does_not_fail_a_fast_call():
+    design = chain()
+    design.edges[0].timeout_ms = 500
+    snap = run(design, ticks=4)
+    assert snap["global"]["p50_ms"] == pytest.approx(30, abs=1)
+    assert snap["global"]["error_rate"] < 0.02

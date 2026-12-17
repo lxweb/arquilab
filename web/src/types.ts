@@ -57,6 +57,7 @@ export type EdgeData = {
   writes: boolean;
   retries: number;
   circuit_breaker: boolean;
+  timeout_ms: number;
 };
 
 export type ArchNode = Node<ArchData, "arch">;
@@ -95,6 +96,7 @@ export type DesignPayload = {
     writes: boolean;
     retries: number;
     circuit_breaker: boolean;
+    timeout_ms: number;
   }>;
   workload: Workload;
   story: string;

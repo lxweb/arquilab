@@ -181,7 +181,7 @@ function EdgeForm({
   onDelete: (id: string) => void;
 }) {
   const { t } = usePrefs();
-  const data = edge.data ?? { reads: true, writes: true, retries: 0, circuit_breaker: false };
+  const data = edge.data ?? { reads: true, writes: true, retries: 0, circuit_breaker: false, timeout_ms: 0 };
   const set = (patch: Partial<typeof data>) =>
     onEdge(edge.id, (current) => ({ ...current, data: { ...data, ...current.data, ...patch } }));
   return (
@@ -196,6 +196,8 @@ function EdgeForm({
         {t.writesOn}
       </label>
       <Stepper label={t.retries} value={data.retries} min={0} max={5} onChange={(retries) => set({ retries })} />
+      <NumberField label={t.timeout} value={data.timeout_ms ?? 0} onChange={(timeout_ms) => set({ timeout_ms: Math.max(0, timeout_ms) })} />
+      <p className="quiet">{t.timeoutHint}</p>
       <label className="check">
         <input
           type="checkbox"

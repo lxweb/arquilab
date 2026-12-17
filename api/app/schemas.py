@@ -62,6 +62,7 @@ class DesignEdge(BaseModel):
     writes: bool = True
     retries: int = 0
     circuit_breaker: bool = False
+    timeout_ms: float = 0
 
 
 class Workload(BaseModel):
@@ -85,6 +86,7 @@ class EdgePatch(BaseModel):
     writes: bool | None = None
     retries: int | None = None
     circuit_breaker: bool | None = None
+    timeout_ms: float | None = None
 
 
 class Fix(BaseModel):

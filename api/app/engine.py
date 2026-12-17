@@ -10,6 +10,7 @@ Modelo de colas fluido (no mide servidores reales):
 - Una cola acepta y responde; los workers drenan el backlog. El cliente no espera al worker.
 - Los reintentos de un cable multiplican la carga del tick siguiente según el error anterior.
 - El circuit breaker, si el destino falló, deja pasar solo una sonda y el resto falla rápido.
+- Un timeout en el cable acota la espera de quien llama. El destino sigue con el trabajo ya aceptado.
 """
 
 from __future__ import annotations
@@ -528,10 +529,11 @@ def _end_to_end(design, nodes, faults, outgoing, metrics, st) -> dict[str, float
         child = cost(edge.target, read_w, write_w, seen)
         open_breaker = edge.circuit_breaker and bool(st["breakers"].get(edge.id, {}).get("open"))
         if open_breaker:
-            return (
+            return _cap_timeout(
                 0.95 * 5 + 0.05 * child[0],
                 0.95 * 8 + 0.05 * child[1],
                 0.95 + 0.05 * child[2],
+                edge.timeout_ms,
             )
         retries = min(5, max(0, int(edge.retries)))
         extra = retries * child[2]
@@ -540,7 +542,7 @@ def _end_to_end(design, nodes, faults, outgoing, metrics, st) -> dict[str, float
             logical = child[2] ** (1 + retries)
         else:
             logical = child[2]
-        return child[0] * (1 + extra), child[1] * (1 + extra), logical
+        return _cap_timeout(child[0] * (1 + extra), child[1] * (1 + extra), logical, edge.timeout_ms)
 
     def _split_cost(edges, read_w, write_w, seen, local):
         if not edges:
@@ -622,6 +624,21 @@ def _end_to_end(design, nodes, faults, outgoing, metrics, st) -> dict[str, float
         "read_p50_ms": read_cost[0],
         "write_p50_ms": write_cost[0],
     }
+
+
+def _cap_timeout(p50: float, p95: float, err: float, timeout_ms: float) -> tuple[float, float, float]:
+    """0 means the wire has no deadline. A deadline caps the caller and fails what ran long."""
+    timeout = float(timeout_ms or 0)
+    if timeout <= 0:
+        return p50, p95, err
+    if p50 >= timeout:
+        missed = 1.0
+    elif p95 <= timeout:
+        missed = 0.0
+    else:
+        missed = 0.5 * (p95 - timeout) / max(p95 - p50, 1.0)
+    err = 1 - (1 - min(1.0, max(0.0, err))) * (1 - min(1.0, max(0.0, missed)))
+    return min(p50, timeout), min(max(p95, p50), timeout), min(1.0, err)
 
 
 def _local(metric, read_w, write_w) -> tuple[float, float, float]:

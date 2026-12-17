@@ -26,6 +26,7 @@ export function fromDesign(design: DesignPayload): { nodes: ArchNode[]; edges: A
         writes: edge.writes,
         retries: edge.retries,
         circuit_breaker: edge.circuit_breaker,
+        timeout_ms: edge.timeout_ms ?? 0,
       },
     })),
   };
@@ -58,6 +59,7 @@ export function toDesign(
       writes: edge.data?.writes ?? true,
       retries: edge.data?.retries ?? 0,
       circuit_breaker: edge.data?.circuit_breaker ?? false,
+      timeout_ms: edge.data?.timeout_ms ?? 0,
     })),
     workload,
     story,
@@ -72,6 +74,7 @@ export function edgeDefaults(source?: Kind, target?: Kind): EdgeData {
     writes: !readOnly,
     retries: 0,
     circuit_breaker: false,
+    timeout_ms: 0,
   };
 }
 
