@@ -10,6 +10,7 @@ from app.schemas import (
     NodeConfig,
     NodePatch,
     NodeType,
+    Schedule,
     Workload,
 )
 
@@ -80,6 +81,9 @@ def E(
     writes: bool = True,
     retries: int = 0,
     circuit_breaker: bool = False,
+    timeout_ms: float = 0,
+    retry_budget_rps: float = 0,
+    retry_backoff: float = 1,
 ) -> DesignEdge:
     return DesignEdge(
         id=edge_id,
@@ -89,6 +93,9 @@ def E(
         writes=writes,
         retries=retries,
         circuit_breaker=circuit_breaker,
+        timeout_ms=timeout_ms,
+        retry_budget_rps=retry_budget_rps,
+        retry_backoff=retry_backoff,
     )
 
 
@@ -416,8 +423,117 @@ def ai_templates(lang: str = "es") -> list[Design]:
     return [solo, rag, agents, cascade, tiers, jepa]
 
 
+def aws_architectures(lang: str = "es") -> list[Design]:
+    copy = text(lang)
+    shed = Design(
+        slug="aws-descarte",
+        family="aws",
+        name=copy["aws_shed_name"],
+        story=copy["aws_shed_story"],
+        workload=Workload(rps=160, read_ratio=1),
+        nodes=[
+            N("users", "traffic", copy["users"], 40, 180),
+            N("gw", "gateway", "Entrada", 340, 180, rate_limit_rps=80, latency_ms=3),
+            N("api", "app", "Servicio", 680, 180, replicas=2, capacity_rps=120, latency_ms=20, max_queue=40),
+        ],
+        edges=[E("e1", "users", "gw"), E("e2", "gw", "api")],
+    )
+    retry = Design(
+        slug="aws-reintento",
+        family="aws",
+        name=copy["aws_retry_name"],
+        story=copy["aws_retry_story"],
+        workload=Workload(rps=20, read_ratio=1),
+        nodes=[
+            N("users", "traffic", copy["users"], 40, 180),
+            N("api", "app", "Servicio", 360, 180, replicas=2, capacity_rps=80, latency_ms=12, max_queue=40),
+            N("ext", "external", "Proveedor", 720, 180, capacity_rps=12, latency_ms=40, max_queue=4),
+        ],
+        edges=[
+            E("e1", "users", "api"),
+            E("e2", "api", "ext", retries=3, timeout_ms=80, retry_budget_rps=6, retry_backoff=2),
+        ],
+    )
+    pace = Design(
+        slug="aws-cola",
+        family="aws",
+        name=copy["aws_queue_name"],
+        story=copy["aws_queue_story"],
+        workload=Workload(rps=30, read_ratio=1),
+        nodes=[
+            N("users", "traffic", copy["users"], 40, 180),
+            N("api", "app", "Servicio", 320, 180, replicas=2, capacity_rps=80, latency_ms=12),
+            N("queue", "queue", "Cola", 600, 180, max_queue=5000),
+            N("worker", "worker", "Worker", 900, 180, replicas=4, capacity_rps=20, latency_ms=25),
+        ],
+        edges=[E("e1", "users", "api"), E("e2", "api", "queue"), E("e3", "queue", "worker")],
+    )
+    static = Design(
+        slug="aws-estabilidad",
+        family="aws",
+        name=copy["aws_static_name"],
+        story=copy["aws_static_story"],
+        workload=Workload(rps=70, read_ratio=1),
+        nodes=[
+            N("users", "traffic", copy["users"], 40, 180),
+            N("lb", "lb", "Balanceador", 340, 180),
+            N("api", "app", "Servicio", 680, 180, replicas=3, capacity_rps=80, latency_ms=18, max_queue=40),
+        ],
+        edges=[E("e1", "users", "lb"), E("e2", "lb", "api")],
+        schedules=[
+            Schedule(id="s1", target="node", target_id="api", kind="degraded", start_s=1, duration_s=2, replicas_killed=1),
+        ],
+    )
+    kv = Design(
+        slug="aws-clave-valor",
+        family="aws",
+        name=copy["aws_kv_name"],
+        story=copy["aws_kv_story"],
+        workload=Workload(rps=60, read_ratio=1),
+        nodes=[
+            N("users", "traffic", copy["users"], 40, 180),
+            N("lb", "lb", "Balanceador", 320, 180),
+            N("a", "app", "Nodo A", 620, 40, replicas=1, capacity_rps=80, latency_ms=8, max_queue=20),
+            N("b", "app", "Nodo B", 620, 180, replicas=1, capacity_rps=80, latency_ms=8, max_queue=20),
+            N("c", "app", "Nodo C", 620, 320, replicas=1, capacity_rps=80, latency_ms=8, max_queue=20),
+        ],
+        edges=[E("e1", "users", "lb"), E("e2", "lb", "a"), E("e3", "lb", "b"), E("e4", "lb", "c")],
+        schedules=[
+            Schedule(id="s1", target="node", target_id="c", kind="down", start_s=1, duration_s=2),
+        ],
+    )
+    web = Design(
+        slug="aws-web",
+        family="aws",
+        name=copy["aws_web_name"],
+        story=copy["aws_web_story"],
+        workload=Workload(rps=220, read_ratio=0.9),
+        nodes=[
+            N("users", "traffic", copy["users"], 0, 180),
+            N("cdn", "cdn", "CloudFront", 260, 180, hit_rate=0.55, latency_ms=18),
+            N("lb", "lb", "ALB", 520, 180),
+            N("api", "app", "Fargate", 800, 180, replicas=2, capacity_rps=90, latency_ms=28, max_queue=160),
+            N("cache", "cache", "ElastiCache", 1100, 40, hit_rate=0.92, latency_ms=2),
+            N("db", "db", "RDS", 1420, 220, capacity_rps=100, latency_ms=8, write_latency_ms=16, write_capacity_factor=0.5, max_queue=80),
+            N("queue", "queue", "SQS", 1100, 360, max_queue=5000),
+            N("worker", "worker", "Worker", 1420, 360, replicas=2, capacity_rps=30, latency_ms=30),
+        ],
+        edges=[
+            E("e1", "users", "cdn"),
+            E("e2", "cdn", "lb"),
+            E("e3", "lb", "api"),
+            E("e4", "api", "cache", reads=True, writes=False),
+            E("e5", "cache", "db", reads=True, writes=False),
+            E("e6", "api", "db", reads=False, writes=True),
+            E("e7", "api", "queue", reads=False, writes=True),
+            E("e8", "queue", "worker"),
+        ],
+    )
+    return [shed, retry, pace, static, kv, web]
+
+
 def templates(lang: str = "es") -> list[Design]:
-    return [web_cache(lang), cola(lang), monolito(lang), micro(lang), *ai_templates(lang)]
+    return [web_cache(lang), cola(lang), monolito(lang), micro(lang), *ai_templates(lang), *aws_architectures(lang)]
 
 
 STUDY_ORDER = ("cache-frio", "replica-caida", "lenta", "pico", "cola-sin-workers", "tormenta")

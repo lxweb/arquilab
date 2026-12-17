@@ -112,7 +112,16 @@ export function Home(props: Props) {
           <p className="kicker bases-kicker">{t.bases}</p>
           <p className="quiet">{t.basesLead}</p>
           <div className="bases">
-            {props.templates.map((design) => (
+            {props.templates.filter((design) => design.family !== "aws").map((design) => (
+              <button key={design.slug} type="button" onClick={() => props.onOpenBase(design)}>
+                {design.name}
+              </button>
+            ))}
+          </div>
+          <p className="kicker bases-kicker">{t.awsTitle}</p>
+          <p className="quiet">{t.awsLead}</p>
+          <div className="bases">
+            {props.templates.filter((design) => design.family === "aws").map((design) => (
               <button key={design.slug} type="button" onClick={() => props.onOpenBase(design)}>
                 {design.name}
               </button>

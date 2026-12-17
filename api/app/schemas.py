@@ -149,6 +149,7 @@ class Design(BaseModel):
     fix: Fix | None = None
     schedules: list[Schedule] = Field(default_factory=list)
     objective: Objective | None = None
+    family: str = ""
     updated_at: str | None = None
 
 

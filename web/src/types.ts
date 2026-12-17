@@ -138,6 +138,7 @@ export type DesignPayload = {
   fix: Fix | null;
   schedules?: Schedule[];
   objective?: Objective | null;
+  family?: string;
   updated_at?: string | null;
 };
 
