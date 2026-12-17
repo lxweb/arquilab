@@ -1,0 +1,137 @@
+import type { Edge, Node } from "@xyflow/react";
+
+export type Kind =
+  | "traffic"
+  | "cdn"
+  | "lb"
+  | "gateway"
+  | "app"
+  | "cache"
+  | "db"
+  | "queue"
+  | "worker"
+  | "external";
+
+export type FaultMode = "ok" | "down" | "slow" | "degraded";
+export type LiveStatus = "ok" | "busy" | "hot" | "down" | "idle";
+
+export type NodeConfig = {
+  replicas: number;
+  capacity_rps: number;
+  latency_ms: number;
+  max_queue: number;
+  hit_rate: number;
+  rate_limit_rps: number;
+  write_latency_ms: number;
+  write_capacity_factor: number;
+  timeout_ms: number;
+};
+
+export type Fault = {
+  mode: FaultMode;
+  slow_factor: number;
+  replicas_killed: number;
+};
+
+export type Live = {
+  arrival_rps: number;
+  throughput_rps: number;
+  error_rate: number;
+  utilization: number;
+  p50_ms: number;
+  p95_ms: number;
+  queue: number;
+  status: LiveStatus;
+  rejected_rps: number;
+};
+
+export type ArchData = {
+  kind: Kind;
+  name: string;
+  config: NodeConfig;
+  fault: Fault;
+};
+
+export type EdgeData = {
+  reads: boolean;
+  writes: boolean;
+  retries: number;
+  circuit_breaker: boolean;
+};
+
+export type ArchNode = Node<ArchData, "arch">;
+export type ArchEdge = Edge<EdgeData, "arch">;
+
+export type Workload = {
+  rps: number;
+  read_ratio: number;
+};
+
+export type Fix = {
+  summary: string;
+  workload: Partial<Workload>;
+  nodes: Record<string, { config?: Partial<NodeConfig>; fault?: Partial<Fault> }>;
+  edges: Record<string, Partial<EdgeData>>;
+};
+
+export type DesignPayload = {
+  id?: string | null;
+  slug?: string | null;
+  name: string;
+  nodes: Array<{
+    id: string;
+    type: Kind;
+    name: string;
+    x: number;
+    y: number;
+    config: NodeConfig;
+    fault: Fault;
+  }>;
+  edges: Array<{
+    id: string;
+    source: string;
+    target: string;
+    reads: boolean;
+    writes: boolean;
+    retries: number;
+    circuit_breaker: boolean;
+  }>;
+  workload: Workload;
+  story: string;
+  fix: Fix | null;
+  updated_at?: string | null;
+};
+
+export type KindInfo = {
+  type: Kind;
+  label: string;
+  blurb: string;
+  defaults: NodeConfig;
+};
+
+export type SimState = {
+  q?: Record<string, number>;
+  backlog?: Record<string, number>;
+  prev_error?: Record<string, number>;
+  breakers?: Record<string, { open?: boolean; hold?: number; calm?: number }>;
+};
+
+export type Snapshot = {
+  state: SimState;
+  nodes: Record<string, Live>;
+  edges: Record<string, { rps: number }>;
+  global: {
+    offered_rps: number;
+    success_rps: number;
+    error_rate: number;
+    p50_ms: number;
+    p95_ms: number;
+    read_p50_ms: number;
+    write_p50_ms: number;
+    bottleneck: string | null;
+    bottleneck_id: string | null;
+  };
+  model_note: string;
+};
+
+export const EMPTY_FAULT: Fault = { mode: "ok", slow_factor: 4, replicas_killed: 1 };

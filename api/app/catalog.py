@@ -1,0 +1,320 @@
+from app.copybook import text
+from app.schemas import (
+    Design,
+    DesignEdge,
+    DesignNode,
+    EdgePatch,
+    FaultModel,
+    Fix,
+    KindInfo,
+    NodeConfig,
+    NodePatch,
+    NodeType,
+    Workload,
+)
+
+BASE = dict(
+    replicas=1,
+    capacity_rps=100,
+    latency_ms=10,
+    max_queue=200,
+    hit_rate=0.9,
+    rate_limit_rps=1000,
+    write_latency_ms=12,
+    write_capacity_factor=0.4,
+    timeout_ms=800,
+)
+
+KIND_DEFAULTS: dict[str, dict] = {
+    "traffic": dict(replicas=1, capacity_rps=1_000_000, latency_ms=0, max_queue=1, timeout_ms=1),
+    "cdn": dict(capacity_rps=8000, latency_ms=18, hit_rate=0.55, max_queue=400),
+    "lb": dict(capacity_rps=10000, latency_ms=2, max_queue=200),
+    "gateway": dict(capacity_rps=4000, latency_ms=4, rate_limit_rps=2000, max_queue=300),
+    "app": dict(replicas=2, capacity_rps=90, latency_ms=28, max_queue=160),
+    "cache": dict(capacity_rps=5000, latency_ms=2, hit_rate=0.92, max_queue=200),
+    "db": dict(capacity_rps=100, latency_ms=8, write_latency_ms=16, write_capacity_factor=0.5, max_queue=80),
+    "queue": dict(capacity_rps=8000, latency_ms=2, max_queue=5000),
+    "worker": dict(replicas=2, capacity_rps=30, latency_ms=40, max_queue=200),
+    "external": dict(capacity_rps=40, latency_ms=120, max_queue=40),
+}
+
+KINDS = ("traffic", "cdn", "lb", "gateway", "app", "cache", "db", "queue", "worker", "external")
+
+
+def config_for(kind: str, **overrides) -> NodeConfig:
+    data = {**BASE, **KIND_DEFAULTS[kind], **overrides}
+    return NodeConfig(**data)
+
+
+def kinds(lang: str = "es") -> list[KindInfo]:
+    copy = text(lang)
+    return [
+        KindInfo(type=kind, label=copy[f"kind_{kind}"], blurb=copy[f"blurb_{kind}"], defaults=config_for(kind))
+        for kind in KINDS
+    ]
+
+
+def N(node_id: str, kind: NodeType, name: str, x: float, y: float, **cfg) -> DesignNode:
+    fault = cfg.pop("fault", None)
+    return DesignNode(
+        id=node_id,
+        type=kind,
+        name=name,
+        x=x,
+        y=y,
+        config=config_for(kind, **cfg),
+        fault=FaultModel(**fault) if fault else FaultModel(),
+    )
+
+
+def E(
+    edge_id: str,
+    source: str,
+    target: str,
+    reads: bool = True,
+    writes: bool = True,
+    retries: int = 0,
+    circuit_breaker: bool = False,
+) -> DesignEdge:
+    return DesignEdge(
+        id=edge_id,
+        source=source,
+        target=target,
+        reads=reads,
+        writes=writes,
+        retries=retries,
+        circuit_breaker=circuit_breaker,
+    )
+
+
+def web_cache(lang: str = "es") -> Design:
+    copy = text(lang)
+    return Design(
+        slug="web-cache",
+        name=copy["web_cache_name"],
+        story=copy["web_cache_story"],
+        workload=Workload(rps=220, read_ratio=0.9),
+        nodes=[
+            N("users", "traffic", copy["users"], 0, 180),
+            N("cdn", "cdn", "CDN", 280, 180, hit_rate=0.55, latency_ms=18),
+            N("lb", "lb", copy["lb"], 560, 180),
+            N("api", "app", "API", 840, 180, replicas=2, capacity_rps=90, latency_ms=28, max_queue=160),
+            N("cache", "cache", "Redis", 1140, 40, hit_rate=0.92, latency_ms=2),
+            N("db", "db", "Postgres", 1460, 220, capacity_rps=100, latency_ms=8, write_latency_ms=16, write_capacity_factor=0.5, max_queue=80),
+        ],
+        edges=[
+            E("e1", "users", "cdn"),
+            E("e2", "cdn", "lb"),
+            E("e3", "lb", "api"),
+            E("e4", "api", "cache", reads=True, writes=False),
+            E("e5", "cache", "db", reads=True, writes=False),
+            E("e6", "api", "db", reads=False, writes=True),
+        ],
+    )
+
+
+def cola(lang: str = "es") -> Design:
+    copy = text(lang)
+    return Design(
+        slug="cola",
+        name=copy["cola_name"],
+        story=copy["cola_story"],
+        workload=Workload(rps=40, read_ratio=0.7),
+        nodes=[
+            N("users", "traffic", copy["users"], 0, 160),
+            N("gw", "gateway", "Gateway", 280, 160, rate_limit_rps=500, latency_ms=4),
+            N("api", "app", "API", 560, 160, replicas=2, capacity_rps=80, latency_ms=16, max_queue=100),
+            N("db", "db", "Postgres", 860, 20, capacity_rps=120, latency_ms=8),
+            N("queue", "queue", copy["queue"], 860, 300),
+            N("worker", "worker", "Worker", 1160, 300, replicas=2, capacity_rps=30, latency_ms=45),
+        ],
+        edges=[
+            E("e1", "users", "gw"),
+            E("e2", "gw", "api"),
+            E("e3", "api", "db"),
+            E("e4", "api", "queue"),
+            E("e5", "queue", "worker"),
+        ],
+    )
+
+
+def monolito(lang: str = "es") -> Design:
+    copy = text(lang)
+    return Design(
+        slug="monolito",
+        name=copy["monolith_name"],
+        story=copy["monolith_story"],
+        workload=Workload(rps=40, read_ratio=0.8),
+        nodes=[
+            N("users", "traffic", copy["users"], 40, 180),
+            N("api", "app", "App", 380, 180, replicas=1, capacity_rps=50, latency_ms=35, max_queue=40),
+            N("db", "db", "Postgres", 740, 180, capacity_rps=80, latency_ms=12, write_latency_ms=20, write_capacity_factor=0.5),
+        ],
+        edges=[
+            E("e1", "users", "api"),
+            E("e2", "api", "db"),
+        ],
+    )
+
+
+def micro(lang: str = "es") -> Design:
+    copy = text(lang)
+    return Design(
+        slug="micro",
+        name=copy["micro_name"],
+        story=copy["micro_story"],
+        workload=Workload(rps=36, read_ratio=0.65),
+        nodes=[
+            N("users", "traffic", copy["users"], 0, 200),
+            N("gw", "gateway", "Gateway", 260, 200, rate_limit_rps=400),
+            N("orders", "app", copy["orders"], 520, 200, replicas=2, capacity_rps=40, latency_ms=24),
+            N("odb", "db", copy["orders_db"], 820, 20, capacity_rps=150, latency_ms=8),
+            N("pay", "app", copy["payments"], 820, 200, replicas=2, capacity_rps=40, latency_ms=30),
+            N("pdb", "db", copy["payments_db"], 1120, 200, capacity_rps=120, latency_ms=8),
+            N("queue", "queue", copy["mail_queue"], 820, 400),
+            N("mail", "worker", "Mailer", 1120, 400, replicas=2, capacity_rps=22, latency_ms=35),
+        ],
+        edges=[
+            E("e1", "users", "gw"),
+            E("e2", "gw", "orders"),
+            E("e3", "orders", "odb"),
+            E("e4", "orders", "pay"),
+            E("e5", "pay", "pdb"),
+            E("e6", "orders", "queue"),
+            E("e7", "queue", "mail"),
+        ],
+    )
+
+
+def cache_frio(lang: str = "es") -> Design:
+    copy = text(lang)
+    design = web_cache(lang).model_copy(deep=True)
+    design.slug = "cache-frio"
+    design.name = copy["cold_name"]
+    design.story = copy["cold_story"]
+    design.workload.rps = 420
+    for node in design.nodes:
+        if node.type in ("cdn", "cache"):
+            node.config.hit_rate = 0
+    design.fix = Fix(
+        summary=copy["cold_fix"],
+        workload={"rps": 220},
+        nodes={
+            "cdn": NodePatch(config={"hit_rate": 0.55}),
+            "cache": NodePatch(config={"hit_rate": 0.92}),
+        },
+    )
+    return design
+
+
+def replica_caida(lang: str = "es") -> Design:
+    copy = text(lang)
+    return Design(
+        slug="replica-caida",
+        name=copy["replica_name"],
+        story=copy["replica_story"],
+        workload=Workload(rps=170, read_ratio=0.95),
+        nodes=[
+            N("users", "traffic", copy["users"], 40, 180),
+            N("lb", "lb", copy["lb"], 340, 180),
+            N(
+                "api",
+                "app",
+                "API",
+                640,
+                180,
+                replicas=2,
+                capacity_rps=100,
+                latency_ms=25,
+                max_queue=80,
+                fault={"mode": "degraded", "replicas_killed": 1, "slow_factor": 4},
+            ),
+            N("db", "db", "Postgres", 960, 180, capacity_rps=400, latency_ms=6, write_capacity_factor=0.5),
+        ],
+        edges=[
+            E("e1", "users", "lb"),
+            E("e2", "lb", "api"),
+            E("e3", "api", "db"),
+        ],
+        fix=Fix(
+            summary=copy["replica_fix"],
+            nodes={"api": NodePatch(fault={"mode": "ok", "replicas_killed": 0})},
+        ),
+    )
+
+
+def tormenta(lang: str = "es") -> Design:
+    copy = text(lang)
+    return Design(
+        slug="tormenta",
+        name=copy["storm_name"],
+        story=copy["storm_story"],
+        workload=Workload(rps=100, read_ratio=1),
+        nodes=[
+            N("users", "traffic", copy["users"], 0, 180),
+            N("gw", "gateway", "Gateway", 280, 180, rate_limit_rps=2000, latency_ms=4),
+            N("api", "app", "API", 560, 180, replicas=3, capacity_rps=150, latency_ms=28, max_queue=100),
+            N(
+                "ext",
+                "external",
+                copy["provider"],
+                880,
+                180,
+                capacity_rps=200,
+                latency_ms=80,
+                max_queue=30,
+                fault={"mode": "slow", "slow_factor": 5},
+            ),
+        ],
+        edges=[
+            E("e1", "users", "gw"),
+            E("e2", "gw", "api"),
+            E("e3", "api", "ext", retries=3, circuit_breaker=False),
+        ],
+        fix=Fix(
+            summary=copy["storm_fix"],
+            nodes={"ext": NodePatch(fault={"mode": "ok"})},
+            edges={"e3": EdgePatch(retries=0, circuit_breaker=True)},
+        ),
+    )
+
+
+def templates(lang: str = "es") -> list[Design]:
+    return [web_cache(lang), cola(lang), monolito(lang), micro(lang)]
+
+
+def incidents(lang: str = "es") -> list[Design]:
+    return [cache_frio(lang), replica_caida(lang), tormenta(lang)]
+
+
+def find_blueprint(slug: str, lang: str = "es") -> Design | None:
+    for design in [*templates(lang), *incidents(lang)]:
+        if design.slug == slug:
+            return design
+    return None
+
+
+def apply_fix(design: Design) -> Design:
+    if design.fix is None:
+        return design
+    updated = design.model_copy(deep=True)
+    fix = design.fix
+    if "rps" in fix.workload:
+        updated.workload.rps = float(fix.workload["rps"])
+    if "read_ratio" in fix.workload:
+        updated.workload.read_ratio = float(fix.workload["read_ratio"])
+    nodes = {node.id: node for node in updated.nodes}
+    for node_id, patch in fix.nodes.items():
+        node = nodes[node_id]
+        for key, value in patch.config.items():
+            setattr(node.config, key, value)
+        for key, value in patch.fault.items():
+            setattr(node.fault, key, value)
+    edges = {edge.id: edge for edge in updated.edges}
+    for edge_id, patch in fix.edges.items():
+        edge = edges[edge_id]
+        for key, value in patch.model_dump(exclude_none=True).items():
+            setattr(edge, key, value)
+    updated.story = ""
+    updated.fix = None
+    return updated

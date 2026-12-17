@@ -1,0 +1,287 @@
+import pytest
+
+from app.catalog import apply_fix, cache_frio, incidents, replica_caida, templates, tormenta, web_cache
+from app.engine import step
+from app.schemas import Design, DesignEdge, DesignNode, FaultModel, NodeConfig, Workload
+
+
+def run(design: Design, ticks: int = 12, dt: float = 0.2):
+    state: dict = {}
+    snap = None
+    for _ in range(ticks):
+        snap = step(design, state, dt)
+        state = snap["state"]
+    return snap
+
+
+def trace(design: Design, ticks: int = 6, dt: float = 0.2):
+    state: dict = {}
+    snaps = []
+    for _ in range(ticks):
+        snap = step(design, state, dt)
+        state = snap["state"]
+        snaps.append(snap)
+    return snaps
+
+
+def node(node_id, kind, **cfg) -> DesignNode:
+    fault = cfg.pop("fault", None)
+    return DesignNode(
+        id=node_id,
+        type=kind,
+        name=node_id,
+        config=NodeConfig(**cfg),
+        fault=FaultModel(**fault) if fault else FaultModel(),
+    )
+
+
+def edge(edge_id, source, target, **kw) -> DesignEdge:
+    return DesignEdge(id=edge_id, source=source, target=target, **kw)
+
+
+def chain(**kw) -> Design:
+    app = {"replicas": 1, "capacity_rps": 200, "latency_ms": 30, "max_queue": 50, **kw.pop("app", {})}
+    workload = kw.pop("workload", {})
+    edges = kw.pop("edges", None)
+    extra_nodes = kw.pop("nodes", [])
+    return Design(
+        name="t",
+        workload=Workload(**({"rps": 50, "read_ratio": 1} | workload)),
+        nodes=[
+            node("users", "traffic", latency_ms=0, capacity_rps=1_000_000),
+            node("api", "app", **app),
+            *extra_nodes,
+        ],
+        edges=edges or [edge("e1", "users", "api")],
+    )
+
+
+def test_under_capacity_matches_configured_latency():
+    snap = run(chain(), ticks=6)
+    assert snap["nodes"]["api"]["utilization"] == pytest.approx(0.25, abs=0.02)
+    assert snap["nodes"]["api"]["error_rate"] == pytest.approx(0, abs=0.01)
+    assert snap["global"]["p50_ms"] == pytest.approx(30, abs=1)
+    assert snap["global"]["error_rate"] < 0.02
+
+
+def test_over_capacity_drops_requests():
+    design = chain(workload={"rps": 500}, app={"capacity_rps": 100, "max_queue": 10})
+    snap = run(design, ticks=20)
+    assert snap["nodes"]["api"]["utilization"] > 2
+    assert snap["nodes"]["api"]["error_rate"] == pytest.approx(0.8, abs=0.08)
+    assert snap["global"]["error_rate"] > 0.5
+
+
+def test_cache_absorbs_reads():
+    design = Design(
+        name="cache",
+        workload=Workload(rps=100, read_ratio=1),
+        nodes=[
+            node("users", "traffic"),
+            node("cache", "cache", hit_rate=0.9, capacity_rps=5000, latency_ms=2),
+            node("db", "db", capacity_rps=1000, latency_ms=200),
+        ],
+        edges=[edge("e1", "users", "cache", writes=False), edge("e2", "cache", "db", writes=False)],
+    )
+    snap = run(design, ticks=4)
+    assert snap["nodes"]["cache"]["arrival_rps"] == pytest.approx(100, abs=1)
+    assert snap["nodes"]["db"]["arrival_rps"] == pytest.approx(10, abs=1)
+    assert snap["global"]["p50_ms"] < 30
+
+
+def test_cache_miss_includes_database_latency():
+    design = Design(
+        name="miss",
+        workload=Workload(rps=20, read_ratio=1),
+        nodes=[
+            node("users", "traffic"),
+            node("cache", "cache", hit_rate=0, capacity_rps=5000, latency_ms=2),
+            node("db", "db", capacity_rps=1000, latency_ms=200),
+        ],
+        edges=[edge("e1", "users", "cache", writes=False), edge("e2", "cache", "db", writes=False)],
+    )
+    snap = run(design, ticks=4)
+    assert snap["global"]["p50_ms"] > 180
+
+
+def test_writes_bypass_read_cache():
+    design = Design(
+        name="writes",
+        workload=Workload(rps=80, read_ratio=0),
+        nodes=[
+            node("users", "traffic"),
+            node("api", "app", replicas=1, capacity_rps=500, latency_ms=5, max_queue=20),
+            node("cache", "cache", hit_rate=0.9, capacity_rps=5000, latency_ms=2),
+            node("db", "db", capacity_rps=500, latency_ms=8, write_capacity_factor=1, write_latency_ms=8),
+        ],
+        edges=[
+            edge("e1", "users", "api"),
+            edge("e2", "api", "cache", writes=False),
+            edge("e3", "cache", "db", writes=False),
+            edge("e4", "api", "db", reads=False),
+        ],
+    )
+    snap = run(design, ticks=4)
+    assert snap["nodes"]["cache"]["arrival_rps"] == pytest.approx(0, abs=0.1)
+    assert snap["nodes"]["db"]["arrival_rps"] == pytest.approx(80, abs=1)
+
+
+def test_replicas_scale_capacity():
+    one = run(chain(workload={"rps": 100}, app={"capacity_rps": 100, "replicas": 1}), ticks=3)
+    four = run(chain(workload={"rps": 100}, app={"capacity_rps": 100, "replicas": 4}), ticks=3)
+    assert one["nodes"]["api"]["utilization"] == pytest.approx(1, abs=0.05)
+    assert four["nodes"]["api"]["utilization"] == pytest.approx(0.25, abs=0.05)
+
+
+def test_down_fault_fails_closed():
+    design = chain(app={"fault": {"mode": "down"}, "capacity_rps": 500})
+    snap = run(design, ticks=2)
+    assert snap["nodes"]["api"]["status"] == "down"
+    assert snap["nodes"]["api"]["error_rate"] == pytest.approx(1, abs=0.01)
+    assert snap["nodes"]["api"]["throughput_rps"] == pytest.approx(0, abs=0.1)
+    assert snap["global"]["error_rate"] == pytest.approx(1, abs=0.05)
+
+
+def test_load_balancer_skips_dead_target():
+    design = Design(
+        name="lb",
+        workload=Workload(rps=100, read_ratio=1),
+        nodes=[
+            node("users", "traffic"),
+            node("lb", "lb", capacity_rps=5000, latency_ms=2),
+            node("a", "app", replicas=1, capacity_rps=500, latency_ms=10, max_queue=20),
+            node("b", "app", replicas=1, capacity_rps=500, latency_ms=10, fault={"mode": "down"}),
+        ],
+        edges=[
+            edge("e0", "users", "lb"),
+            edge("e1", "lb", "a"),
+            edge("e2", "lb", "b"),
+        ],
+    )
+    snap = run(design, ticks=3)
+    assert snap["nodes"]["a"]["arrival_rps"] == pytest.approx(100, abs=1)
+    assert snap["nodes"]["b"]["arrival_rps"] == pytest.approx(0, abs=0.1)
+    assert snap["nodes"]["b"]["status"] == "down"
+    assert snap["global"]["error_rate"] < 0.05
+
+
+def test_gateway_rate_limit():
+    design = Design(
+        name="gw",
+        workload=Workload(rps=100, read_ratio=1),
+        nodes=[
+            node("users", "traffic"),
+            node("gw", "gateway", rate_limit_rps=40, capacity_rps=5000, latency_ms=4),
+            node("api", "app", replicas=1, capacity_rps=1000, latency_ms=10, max_queue=20),
+        ],
+        edges=[edge("e1", "users", "gw"), edge("e2", "gw", "api")],
+    )
+    snap = run(design, ticks=3)
+    assert snap["nodes"]["api"]["arrival_rps"] == pytest.approx(40, abs=1)
+    assert snap["nodes"]["gw"]["error_rate"] == pytest.approx(0.6, abs=0.05)
+    assert snap["global"]["error_rate"] == pytest.approx(0.6, abs=0.05)
+
+
+def test_queue_does_not_wait_for_worker_and_backlog_grows():
+    design = Design(
+        name="q",
+        workload=Workload(rps=40, read_ratio=1),
+        nodes=[
+            node("users", "traffic"),
+            node("api", "app", replicas=1, capacity_rps=5000, latency_ms=10, max_queue=20),
+            node("queue", "queue", capacity_rps=8000, latency_ms=2, max_queue=5000),
+            node("worker", "worker", replicas=1, capacity_rps=5, latency_ms=400, max_queue=20),
+        ],
+        edges=[
+            edge("e1", "users", "api"),
+            edge("e2", "api", "queue"),
+            edge("e3", "queue", "worker"),
+        ],
+    )
+    snap = run(design, ticks=15)
+    assert snap["nodes"]["queue"]["queue"] > 50
+    assert snap["global"]["p50_ms"] < snap["nodes"]["worker"]["p50_ms"]
+    assert snap["global"]["p50_ms"] < 30
+    assert snap["nodes"]["worker"]["p50_ms"] >= 400
+
+
+def test_retries_amplify_downstream_after_the_first_tick():
+    design = Design(
+        name="retry",
+        workload=Workload(rps=100, read_ratio=1),
+        nodes=[
+            node("users", "traffic"),
+            node("api", "app", replicas=1, capacity_rps=5000, latency_ms=5, max_queue=20),
+            node("db", "db", capacity_rps=30, latency_ms=5, max_queue=10, write_capacity_factor=1),
+        ],
+        edges=[edge("e1", "users", "api"), edge("e2", "api", "db", retries=4)],
+    )
+    snaps = trace(design, ticks=6)
+    assert snaps[0]["nodes"]["db"]["arrival_rps"] == pytest.approx(100, abs=2)
+    assert snaps[-1]["nodes"]["db"]["arrival_rps"] > 200
+
+
+def test_circuit_breaker_cuts_load_on_the_next_tick():
+    design = Design(
+        name="br",
+        workload=Workload(rps=100, read_ratio=1),
+        nodes=[
+            node("users", "traffic"),
+            node("api", "app", replicas=1, capacity_rps=5000, latency_ms=5, max_queue=20),
+            node("ext", "external", capacity_rps=20, latency_ms=50, max_queue=5),
+        ],
+        edges=[edge("e1", "users", "api"), edge("e2", "api", "ext", retries=0, circuit_breaker=True)],
+    )
+    snaps = trace(design, ticks=2)
+    assert snaps[0]["nodes"]["ext"]["arrival_rps"] == pytest.approx(100, abs=2)
+    assert snaps[1]["nodes"]["ext"]["arrival_rps"] < 15
+
+
+def test_default_web_is_healthy_and_cold_cache_breaks_the_database():
+    healthy = run(web_cache(), ticks=8)
+    assert healthy["global"]["error_rate"] < 0.05
+    assert healthy["nodes"]["api"]["utilization"] < 0.85
+    assert healthy["nodes"]["db"]["utilization"] < 0.7
+
+    broken = run(cache_frio(), ticks=20)
+    assert broken["nodes"]["db"]["utilization"] > 1.5
+    assert broken["global"]["error_rate"] > 0.2
+
+    fixed = run(apply_fix(cache_frio()), ticks=8)
+    assert fixed["nodes"]["db"]["utilization"] < 0.7
+    assert fixed["global"]["error_rate"] < 0.08
+
+
+def test_replica_incident_recovers_when_the_replica_returns():
+    broken = run(replica_caida(), ticks=20)
+    assert broken["nodes"]["api"]["utilization"] > 1
+    assert broken["global"]["error_rate"] > 0.2
+    assert broken["global"]["bottleneck_id"] == "api"
+
+    fixed = run(apply_fix(replica_caida()), ticks=8)
+    assert fixed["nodes"]["api"]["utilization"] < 0.95
+    assert fixed["global"]["error_rate"] < 0.05
+
+
+def test_retry_storm_is_worse_than_the_fix():
+    broken = run(tormenta(), ticks=12)
+    fixed = run(apply_fix(tormenta()), ticks=12)
+    assert broken["nodes"]["ext"]["arrival_rps"] > 150
+    assert broken["global"]["error_rate"] > 0.25
+    assert broken["global"]["p50_ms"] > 400
+    assert fixed["nodes"]["ext"]["utilization"] < 0.8
+    assert fixed["global"]["error_rate"] < 0.1
+    assert fixed["global"]["p50_ms"] < 220
+    assert broken["global"]["p50_ms"] > fixed["global"]["p50_ms"] * 2
+
+
+def test_blueprints_survive_a_short_run():
+    for design in [*templates(), *incidents()]:
+        snap = run(design, ticks=5)
+        assert "p50_ms" in snap["global"]
+        assert snap["global"]["offered_rps"] == pytest.approx(design.workload.rps)
+
+
+def test_step_is_deterministic():
+    design = web_cache()
+    assert run(design, ticks=7)["global"] == run(design, ticks=7)["global"]

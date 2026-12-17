@@ -1,0 +1,260 @@
+import { ms, pct, rps } from "../format";
+import { usePrefs } from "../prefs";
+import type { ArchEdge, ArchNode, Snapshot } from "../types";
+
+type Props = {
+  node?: ArchNode;
+  edge?: ArchEdge;
+  snap: Snapshot | null;
+  onNode: (id: string, patch: (node: ArchNode) => ArchNode) => void;
+  onEdge: (id: string, patch: (edge: ArchEdge) => ArchEdge) => void;
+  onDeleteNode: (id: string) => void;
+  onDeleteEdge: (id: string) => void;
+};
+
+export function Inspector(props: Props) {
+  const { t } = usePrefs();
+  const global = props.snap?.global;
+  const read = global ? ms(global.read_p50_ms) : "";
+  const detail = global
+    ? `${global.write_p50_ms > 0 ? t.readWrite(read, ms(global.write_p50_ms)) : t.readOnly(read)}${global.bottleneck ? ` · ${t.bottleneck(global.bottleneck)}` : ""}`
+    : "";
+  return (
+    <aside className="inspector">
+      <section className="readout">
+        <p className="kicker">{t.reading}</p>
+        {!global && <p className="quiet">{t.idleHint}</p>}
+        {global && (
+          <>
+            <div className="metrics">
+              <Metric label={t.typical} value={ms(global.p50_ms)} />
+              <Metric label="p95" value={ms(global.p95_ms)} />
+              <Metric label={t.error} value={pct(global.error_rate)} hot={global.error_rate >= 0.05} />
+              <Metric label="ok" value={`${rps(global.success_rps)} r/s`} />
+            </div>
+            <p className="quiet">{detail}</p>
+          </>
+        )}
+        <p className="assumption">{t.assumption}</p>
+      </section>
+      {props.node && <NodeForm node={props.node} onNode={props.onNode} onDelete={props.onDeleteNode} />}
+      {!props.node && props.edge && <EdgeForm edge={props.edge} onEdge={props.onEdge} onDelete={props.onDeleteEdge} />}
+      {!props.node && !props.edge && (
+        <section>
+          <p className="kicker">{t.howToRead}</p>
+          <ul className="legend">
+            <li><i data-status="ok" /> {t.lampOk}</li>
+            <li><i data-status="busy" /> {t.lampBusy}</li>
+            <li><i data-status="hot" /> {t.lampHot}</li>
+          </ul>
+          <p className="quiet">{t.selectHint}</p>
+        </section>
+      )}
+    </aside>
+  );
+}
+
+function Metric({ label, value, hot }: { label: string; value: string; hot?: boolean }) {
+  return (
+    <div className={hot ? "metric hot" : "metric"}>
+      <span>{label}</span>
+      <strong>{value}</strong>
+    </div>
+  );
+}
+
+function NodeForm({
+  node,
+  onNode,
+  onDelete,
+}: {
+  node: ArchNode;
+  onNode: Props["onNode"];
+  onDelete: (id: string) => void;
+}) {
+  const { t } = usePrefs();
+  const config = node.data.config;
+  const fault = node.data.fault;
+  const setConfig = (patch: Partial<typeof config>) =>
+    onNode(node.id, (current) => ({
+      ...current,
+      data: { ...current.data, config: { ...current.data.config, ...patch } },
+    }));
+  const setFault = (patch: Partial<typeof fault>) =>
+    onNode(node.id, (current) => ({
+      ...current,
+      data: { ...current.data, fault: { ...current.data.fault, ...patch } },
+    }));
+
+  return (
+    <section>
+      <p className="kicker">{t.box}</p>
+      <label>
+        {t.name}
+        <input value={node.data.name} onChange={(event) => onNode(node.id, (current) => ({ ...current, data: { ...current.data, name: event.target.value } }))} />
+      </label>
+      {node.data.kind !== "traffic" && (
+        <>
+          <Stepper
+            label={t.replicas}
+            value={config.replicas}
+            min={1}
+            max={40}
+            onChange={(replicas) => setConfig({ replicas })}
+          />
+          <NumberField label={t.capacity} value={config.capacity_rps} onChange={(capacity_rps) => setConfig({ capacity_rps })} />
+          <NumberField label={t.latency} value={config.latency_ms} onChange={(latency_ms) => setConfig({ latency_ms })} />
+          <NumberField label={t.maxQueue} value={config.max_queue} onChange={(max_queue) => setConfig({ max_queue })} />
+        </>
+      )}
+      {(node.data.kind === "cache" || node.data.kind === "cdn") && (
+        <label>
+          {t.hitRate(Math.round(config.hit_rate * 100))}
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.01}
+            value={config.hit_rate}
+            onChange={(event) => setConfig({ hit_rate: Number(event.target.value) })}
+          />
+        </label>
+      )}
+      {node.data.kind === "gateway" && (
+        <NumberField label={t.limit} value={config.rate_limit_rps} onChange={(rate_limit_rps) => setConfig({ rate_limit_rps })} />
+      )}
+      {node.data.kind === "db" && (
+        <>
+          <NumberField label={t.writeLatency} value={config.write_latency_ms} onChange={(write_latency_ms) => setConfig({ write_latency_ms })} />
+          <label>
+            {t.writeCapacity(Math.round(config.write_capacity_factor * 100))}
+            <input
+              type="range"
+              min={0.05}
+              max={1}
+              step={0.05}
+              value={config.write_capacity_factor}
+              onChange={(event) => setConfig({ write_capacity_factor: Number(event.target.value) })}
+            />
+          </label>
+        </>
+      )}
+      {node.data.kind !== "traffic" && (
+        <>
+          <label>
+            {t.fault}
+            <select value={fault.mode} onChange={(event) => setFault({ mode: event.target.value as typeof fault.mode })}>
+              <option value="ok">{t.faultOk}</option>
+              <option value="down">{t.faultDown}</option>
+              <option value="slow">{t.faultSlow}</option>
+              <option value="degraded">{t.faultDegraded}</option>
+            </select>
+          </label>
+          {fault.mode === "slow" && (
+            <Stepper label={t.slower} value={fault.slow_factor} min={2} max={12} onChange={(slow_factor) => setFault({ slow_factor })} />
+          )}
+          {fault.mode === "degraded" && (
+            <Stepper
+              label={t.replicasOut}
+              value={fault.replicas_killed}
+              min={1}
+              max={Math.max(1, config.replicas)}
+              onChange={(replicas_killed) => setFault({ replicas_killed })}
+            />
+          )}
+        </>
+      )}
+      <button type="button" className="ghost" onClick={() => onDelete(node.id)}>
+        {t.removeBox}
+      </button>
+    </section>
+  );
+}
+
+function EdgeForm({
+  edge,
+  onEdge,
+  onDelete,
+}: {
+  edge: ArchEdge;
+  onEdge: Props["onEdge"];
+  onDelete: (id: string) => void;
+}) {
+  const { t } = usePrefs();
+  const data = edge.data ?? { reads: true, writes: true, retries: 0, circuit_breaker: false };
+  const set = (patch: Partial<typeof data>) =>
+    onEdge(edge.id, (current) => ({ ...current, data: { ...data, ...current.data, ...patch } }));
+  return (
+    <section>
+      <p className="kicker">{t.wire}</p>
+      <label className="check">
+        <input type="checkbox" checked={data.reads} onChange={(event) => set({ reads: event.target.checked })} />
+        {t.readsOn}
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={data.writes} onChange={(event) => set({ writes: event.target.checked })} />
+        {t.writesOn}
+      </label>
+      <Stepper label={t.retries} value={data.retries} min={0} max={5} onChange={(retries) => set({ retries })} />
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={data.circuit_breaker}
+          onChange={(event) => set({ circuit_breaker: event.target.checked })}
+        />
+        {t.breaker}
+      </label>
+      <p className="quiet">{t.breakerHint}</p>
+      <button type="button" className="ghost" onClick={() => onDelete(edge.id)}>
+        {t.removeWire}
+      </button>
+    </section>
+  );
+}
+
+function NumberField({ label, value, onChange }: { label: string; value: number; onChange: (value: number) => void }) {
+  return (
+    <label>
+      {label}
+      <input
+        type="number"
+        min={0}
+        value={Number.isFinite(value) ? value : 0}
+        onChange={(event) => {
+          const next = Number(event.target.value);
+          if (Number.isFinite(next)) onChange(next);
+        }}
+      />
+    </label>
+  );
+}
+
+function Stepper({
+  label,
+  value,
+  min,
+  max,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  onChange: (value: number) => void;
+}) {
+  const { t } = usePrefs();
+  return (
+    <div className="stepper">
+      <span>{label}</span>
+      <div>
+        <button type="button" onClick={() => onChange(Math.max(min, value - 1))} aria-label={t.less(label)}>
+          −
+        </button>
+        <strong>{value}</strong>
+        <button type="button" onClick={() => onChange(Math.min(max, value + 1))} aria-label={t.more(label)}>
+          +
+        </button>
+      </div>
+    </div>
+  );
+}

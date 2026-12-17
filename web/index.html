@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="es" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Arquilab</title>
+    <script>
+      try {
+        var theme = localStorage.getItem("arquilab.theme");
+        var locale = localStorage.getItem("arquilab.locale");
+        if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+        if (locale === "en" || locale === "es") document.documentElement.lang = locale;
+      } catch (e) {}
+    </script>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

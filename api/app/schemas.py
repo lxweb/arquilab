@@ -1,0 +1,125 @@
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+NodeType = Literal[
+    "traffic",
+    "cdn",
+    "lb",
+    "gateway",
+    "app",
+    "cache",
+    "db",
+    "queue",
+    "worker",
+    "external",
+]
+
+FaultMode = Literal["ok", "down", "slow", "degraded"]
+
+
+class NodeConfig(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    replicas: int = 1
+    capacity_rps: float = 100
+    latency_ms: float = 10
+    max_queue: float = 200
+    hit_rate: float = 0.9
+    rate_limit_rps: float = 1000
+    write_latency_ms: float = 12
+    write_capacity_factor: float = 0.4
+    timeout_ms: float = 800
+
+
+class FaultModel(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    mode: FaultMode = "ok"
+    slow_factor: float = 4
+    replicas_killed: int = 1
+
+
+class DesignNode(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+    type: NodeType
+    name: str
+    x: float = 0
+    y: float = 0
+    config: NodeConfig = Field(default_factory=NodeConfig)
+    fault: FaultModel = Field(default_factory=FaultModel)
+
+
+class DesignEdge(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+    source: str
+    target: str
+    reads: bool = True
+    writes: bool = True
+    retries: int = 0
+    circuit_breaker: bool = False
+
+
+class Workload(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    rps: float = 100
+    read_ratio: float = 0.9
+
+
+class NodePatch(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    config: dict[str, Any] = Field(default_factory=dict)
+    fault: dict[str, Any] = Field(default_factory=dict)
+
+
+class EdgePatch(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    reads: bool | None = None
+    writes: bool | None = None
+    retries: int | None = None
+    circuit_breaker: bool | None = None
+
+
+class Fix(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    summary: str
+    workload: dict[str, Any] = Field(default_factory=dict)
+    nodes: dict[str, NodePatch] = Field(default_factory=dict)
+    edges: dict[str, EdgePatch] = Field(default_factory=dict)
+
+
+class Design(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: str | None = None
+    slug: str | None = None
+    name: str
+    nodes: list[DesignNode]
+    edges: list[DesignEdge]
+    workload: Workload = Field(default_factory=Workload)
+    story: str = ""
+    fix: Fix | None = None
+    updated_at: str | None = None
+
+
+class StepRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    design: Design
+    state: dict[str, Any] = Field(default_factory=dict)
+    dt: float = 0.2
+
+
+class KindInfo(BaseModel):
+    type: NodeType
+    label: str
+    blurb: str
+    defaults: NodeConfig
