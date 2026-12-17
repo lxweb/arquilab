@@ -8,7 +8,8 @@ Modelo de colas fluido (no mide servidores reales):
 - El balanceador reparte cada request a una sola salida sana.
 - El resto de las salidas son llamadas: cada una recibe el mismo tráfico y la latencia se suma.
 - Una cola acepta y responde; los workers drenan el backlog. El cliente no espera al worker.
-- Los reintentos de un cable multiplican la carga del tick siguiente según el error anterior.
+- Los reintentos de un cable multiplican la carga del tick siguiente según el error anterior. Un presupuesto corta esa carga extra.
+- Un modelo suma el tiempo al primer token y el tiempo por token. Un índice no absorbe: el miss solo alarga y marca el contexto. Un agente repite la llamada hasta su tope. Un router parte fácil y difícil. Un predictor alarga según los pasos del plan.
 - El circuit breaker, si el destino falló, deja pasar solo una sonda y el resto falla rápido.
 - Un timeout en el cable acota la espera de quien llama. El destino sigue con el trabajo ya aceptado.
 - Una falla programada vale entre su inicio y su fin. Si dos se pisan, gana la más severa.
@@ -49,13 +50,22 @@ def step(design: Design, state: dict[str, Any] | None, dt: float) -> dict[str, A
     e2e = _end_to_end(design, nodes, faults, outgoing, metrics, st, edge_extra)
     _paint_clients(design, metrics, e2e)
     _update_memory(design, metrics, st)
+    for node in design.nodes:
+        if node.type == "index":
+            metrics[node.id]["fresh"] = 0.0 if _dead(node, faults[node.id]) else _hit(node)
 
     bottleneck_id, bottleneck = _bottleneck(design, metrics)
     node_view = {nid: _public_node(m) for nid, m in metrics.items()}
     return {
         "state": st,
         "nodes": node_view,
-        "edges": {eid: {"rps": _r4(rps)} for eid, rps in edge_rps.items()},
+        "edges": {
+            eid: {
+                "rps": _r4(rps),
+                "amplification": _r4(st.get("retry_meta", {}).get(eid, {}).get("amplification", 1)),
+            }
+            for eid, rps in edge_rps.items()
+        },
         "global": {
             "offered_rps": _r4(e2e["offered_rps"]),
             "success_rps": _r4(e2e["success_rps"]),
@@ -218,6 +228,13 @@ def _capacity(node: DesignNode, op: str, fault: FaultModel) -> float:
 def _latency(node: DesignNode, op: str, fault: FaultModel) -> float:
     if node.type == "db" and op == "write":
         base = float(node.config.write_latency_ms)
+    elif node.type == "model":
+        base = float(node.config.latency_ms) + float(node.config.ttft_ms) + float(node.config.token_ms) * float(node.config.context_tokens)
+    elif node.type == "predictor":
+        base = float(node.config.latency_ms) * max(1, int(node.config.plan_steps))
+    elif node.type == "index":
+        hit = 0.0 if fault.mode == "down" else _hit(node)
+        base = float(node.config.latency_ms) * (hit + 4 * (1 - hit))
     else:
         base = float(node.config.latency_ms)
     base = max(0.0, base)
@@ -244,7 +261,18 @@ def _route(design, nodes, faults, outgoing, st):
         retries = min(5, max(0, int(edge.retries)))
         read_err = st["prev_error"].get(f"{edge.target}:read", 0.0)
         write_err = st["prev_error"].get(f"{edge.target}:write", 0.0)
-        return read_rps * (1 + retries * read_err), write_rps * (1 + retries * write_err)
+        raw_extra = read_rps * retries * read_err + write_rps * retries * write_err
+        budget = max(0.0, float(edge.retry_budget_rps or 0))
+        allowed = float(retries)
+        if budget > 0 and raw_extra > budget > 0:
+            allowed = retries * (budget / raw_extra)
+            raw_extra = budget
+        base = read_rps + write_rps
+        st.setdefault("retry_meta", {})[edge.id] = {
+            "allowed": allowed,
+            "amplification": ((base + raw_extra) / base) if base > 1e-9 else 1.0,
+        }
+        return read_rps * (1 + allowed * read_err), write_rps * (1 + allowed * write_err)
 
     def visit(nid: str, read_rps: float, write_rps: float, seen: set[str]) -> None:
         if nid in seen or nid not in nodes:
@@ -275,7 +303,7 @@ def _route(design, nodes, faults, outgoing, st):
 
         arrivals[nid]["read"] += read_rps
         arrivals[nid]["write"] += write_rps
-        if _dead(node, fault):
+        if _dead(node, fault) and node.type != "index":
             return
 
         if node.type == "traffic":
@@ -291,10 +319,53 @@ def _route(design, nodes, faults, outgoing, st):
             healthy = [edge for edge in outs if not _dead(nodes[edge.target], faults[edge.target])]
             if not healthy:
                 return
-            share = 1 / len(healthy)
-            for edge in healthy:
+            bias = min(1.0, max(0.0, float(node.config.prefix_bias)))
+            for index, edge in enumerate(healthy):
+                if bias <= 0 or len(healthy) == 1:
+                    share = 1 / len(healthy)
+                elif index == 0:
+                    share = bias
+                else:
+                    share = (1 - bias) / (len(healthy) - 1)
                 forwarded_r, forwarded_w = scale(edge, read_rps * share, write_rps * share)
                 _forward(edge, forwarded_r, forwarded_w, seen)
+            return
+
+        if node.type == "router":
+            if not outs:
+                return
+            easy = min(1.0, max(0.0, float(node.config.easy_ratio)))
+            if len(outs) == 1:
+                easy = 1.0
+            forwarded_r, forwarded_w = scale(outs[0], read_rps * easy, write_rps * easy)
+            _forward(outs[0], forwarded_r, forwarded_w, seen)
+            rest = outs[1:]
+            if rest and easy < 1:
+                share = (1 - easy) / len(rest)
+                for edge in rest:
+                    forwarded_r, forwarded_w = scale(edge, read_rps * share, write_rps * share)
+                    _forward(edge, forwarded_r, forwarded_w, seen)
+            return
+
+        if node.type == "index":
+            read_edges = [edge for edge in outs if edge.reads]
+            write_edges = [edge for edge in outs if edge.writes]
+            if read_edges:
+                forwarded_r, _ = scale(read_edges[0], read_rps, 0.0)
+                _forward(read_edges[0], forwarded_r, 0.0, seen)
+            for edge in write_edges:
+                _, forwarded_w = scale(edge, 0.0, write_rps)
+                _forward(edge, 0.0, forwarded_w, seen)
+            return
+
+        if node.type == "agent":
+            turns = max(1, int(node.config.turns))
+            cap = max(1, int(node.config.max_turns))
+            allowed_turns = min(turns, cap)
+            overflow = max(0, turns - cap) / turns
+            if overflow > 0:
+                shed[nid] = shed.get(nid, 0.0) + (read_rps + write_rps) * overflow
+            _fan(outs, read_rps * allowed_turns, write_rps * allowed_turns, seen)
             return
 
         if node.type == "queue":
@@ -414,7 +485,7 @@ def _serve(node, arrival, shed, st, dt, fault, drain) -> dict[str, Any]:
     offered_write = arrival["write"]
     offered = offered_read + offered_write
     rejected_ratio = 0.0
-    if node.type == "gateway" and offered + shed > 0:
+    if node.type in ("gateway", "agent") and offered + shed > 0:
         rejected_ratio = shed / (offered + shed)
 
     parts = {}
@@ -470,6 +541,8 @@ def _serve_op(node, op, arrival_rps, st, dt, fault) -> dict[str, float]:
     queued = st["q"].get(key, 0.0)
     timeout = max(1.0, float(node.config.timeout_ms))
     arrivals_n = max(0.0, arrival_rps) * dt
+    if node.type == "index" and cap <= 0:
+        return {"throughput": arrival_rps, "dropped_rps": 0, "error": 0, "util": 0, "queue": 0, "p50": base, "p95": base * 2.2}
     if cap <= 0:
         st["q"][key] = 0.0
         if arrival_rps <= 1e-9:
@@ -580,6 +653,8 @@ def _public_node(metrics: dict[str, Any]) -> dict[str, Any]:
     )
     out = {key: _r4(metrics[key]) for key in keys}
     out["status"] = metrics["status"]
+    if "fresh" in metrics:
+        out["fresh"] = _r4(metrics["fresh"])
     return out
 
 
@@ -637,16 +712,18 @@ def _end_to_end(design, nodes, faults, outgoing, metrics, st, edge_extra) -> dic
                 0.95 + 0.05 * child[2],
                 edge.timeout_ms,
             )
-        retries = min(5, max(0, int(edge.retries)))
-        extra = retries * child[2]
+        meta = st.get("retry_meta", {}).get(edge.id, {})
+        allowed = float(meta.get("allowed", min(5, max(0, int(edge.retries)))))
+        backoff = max(1.0, float(edge.retry_backoff or 1))
+        stretch = _retry_stretch(allowed, child[2], backoff)
         util = metrics[edge.target]["utilization"] if edge.target in metrics else 0
-        if retries and util < 0.85:
-            logical = child[2] ** (1 + retries)
+        if allowed and util < 0.85:
+            logical = child[2] ** (1 + allowed)
         else:
             logical = child[2]
         return _cap_timeout(
-            child[0] * (1 + extra) + added,
-            child[1] * (1 + extra) + added,
+            child[0] * (1 + stretch) + added,
+            child[1] * (1 + stretch) + added,
             logical,
             edge.timeout_ms,
         )
@@ -900,6 +977,19 @@ def _bottleneck(design: Design, metrics) -> tuple[str | None, str | None]:
         return None, None
     name = next(n.name for n in design.nodes if n.id == best_id)
     return best_id, name
+
+
+def _retry_stretch(allowed: float, error: float, backoff: float) -> float:
+    if allowed <= 0 or error <= 0:
+        return 0.0
+    whole = int(allowed)
+    frac = allowed - whole
+    stretch = 0.0
+    for step_index in range(1, whole + 1):
+        stretch += backoff**step_index
+    if frac:
+        stretch += frac * (backoff ** (whole + 1))
+    return stretch * error
 
 
 def _r4(value: float) -> float:

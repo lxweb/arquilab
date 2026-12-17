@@ -2,11 +2,14 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 
 from app.catalog import apply_fix, find_blueprint, incidents, kinds, study_slugs, templates
 from app.copybook import normalize, text
 from app.engine import step
-from app.schemas import Design, OpenRequest, RunReport, StepRequest
+from app.experiments import compare, ramp, settle, sweep, verdict
+from app.iac import bundle
+from app.schemas import Design, OpenRequest, RunReport, StepRequest, SweepRequest
 from app.store import (
     clear_resume,
     create_design,
@@ -184,7 +187,34 @@ def remove_design(design_id: str, request: Request):
 def simulate(body: StepRequest, request: Request):
     result = step(body.design, body.state, body.dt)
     result["model_note"] = text(_lang(request))["model_note"]
+    result["verdict"] = verdict(body.design, result)
     return result
+
+
+@app.post("/api/simulate/ramp")
+def simulate_ramp(design: Design):
+    return ramp(design)
+
+
+@app.post("/api/simulate/sweep")
+def simulate_sweep(body: SweepRequest):
+    try:
+        return sweep(body.design, body.knob, body.start, body.end, body.step, body.target_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/simulate/compare")
+def simulate_compare(body: dict):
+    before = Design.model_validate(body["before"])
+    after = Design.model_validate(body["after"])
+    return compare(before, settle(before), after, settle(after))
+
+
+@app.post("/api/export/iac")
+def export_iac(design: Design):
+    payload = bundle(design)
+    return Response(content=payload, media_type="application/zip", headers={"Content-Disposition": "attachment; filename=arquilab-iac.zip"})
 
 
 @app.post("/api/designs/apply-fix")

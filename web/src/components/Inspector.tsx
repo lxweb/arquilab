@@ -1,6 +1,8 @@
 import { ms, pct, rps } from "../format";
+import { useLive } from "../live";
 import { usePrefs } from "../prefs";
-import type { ArchEdge, ArchNode, Schedule, Snapshot } from "../types";
+import { Lab } from "./Lab";
+import type { ArchEdge, ArchNode, DesignPayload, Objective, Schedule, Snapshot } from "../types";
 
 type Props = {
   node?: ArchNode;
@@ -12,6 +14,9 @@ type Props = {
   onDeleteEdge: (id: string) => void;
   schedules: Schedule[];
   onSchedules: (schedules: Schedule[]) => void;
+  design: DesignPayload;
+  objective: Objective | null;
+  onObjective: (objective: Objective | null) => void;
 };
 
 export function Inspector(props: Props) {
@@ -35,10 +40,19 @@ export function Inspector(props: Props) {
               <Metric label="ok" value={`${rps(global.success_rps)} r/s`} />
             </div>
             <p className="quiet">{detail}</p>
+            {props.snap?.verdict?.set && (
+              <p className={props.snap.verdict.pass ? "quiet" : "hot"}>
+                {props.snap.verdict.pass ? t.passed : t.failed}
+                {props.snap.verdict.reasons.length ? ` · ${props.snap.verdict.reasons.join(", ")}` : ""}
+                {props.snap.verdict.bottleneck ? ` · ${props.snap.verdict.bottleneck}` : ""}
+                {props.snap.verdict.phase ? ` · ${props.snap.verdict.phase}` : ""}
+              </p>
+            )}
           </>
         )}
         <p className="assumption">{t.assumption}</p>
       </section>
+      <Lab design={props.design} objective={props.objective} onObjective={props.onObjective} />
       {props.node && (
         <NodeForm
           node={props.node}
@@ -110,28 +124,33 @@ function NodeForm({
 
   return (
     <section>
+      <details className="about">
+        <summary>{t.whatItDoes}</summary>
+        <p>{t.about[node.data.kind]}</p>
+      </details>
       <p className="kicker">{t.box}</p>
       <label>
-        {t.name}
+        <Tip label={t.name} hint={t.hints.name} />
         <input value={node.data.name} onChange={(event) => onNode(node.id, (current) => ({ ...current, data: { ...current.data, name: event.target.value } }))} />
       </label>
       {node.data.kind !== "traffic" && (
         <>
           <Stepper
             label={t.replicas}
+            hint={t.hints.replicas}
             value={config.replicas}
             min={1}
             max={40}
             onChange={(replicas) => setConfig({ replicas })}
           />
-          <NumberField label={t.capacity} value={config.capacity_rps} onChange={(capacity_rps) => setConfig({ capacity_rps })} />
-          <NumberField label={t.latency} value={config.latency_ms} onChange={(latency_ms) => setConfig({ latency_ms })} />
-          <NumberField label={t.maxQueue} value={config.max_queue} onChange={(max_queue) => setConfig({ max_queue })} />
+          <NumberField label={t.capacity} hint={t.hints.capacity} value={config.capacity_rps} onChange={(capacity_rps) => setConfig({ capacity_rps })} />
+          <NumberField label={t.latency} hint={t.hints.latency} value={config.latency_ms} onChange={(latency_ms) => setConfig({ latency_ms })} />
+          <NumberField label={t.maxQueue} hint={t.hints.maxQueue} value={config.max_queue} onChange={(max_queue) => setConfig({ max_queue })} />
         </>
       )}
       {(node.data.kind === "cache" || node.data.kind === "cdn") && (
         <label>
-          {t.hitRate(Math.round(config.hit_rate * 100))}
+          <Tip label={t.hitRate(Math.round(config.hit_rate * 100))} hint={t.hints.hitRate} />
           <input
             type="range"
             min={0}
@@ -142,14 +161,48 @@ function NodeForm({
           />
         </label>
       )}
+      {node.data.kind === "index" && (
+        <label>
+          <Tip label={t.hitRate(Math.round(config.hit_rate * 100))} hint={t.hints.hitRate} />
+          <input type="range" min={0} max={1} step={0.01} value={config.hit_rate} onChange={(event) => setConfig({ hit_rate: Number(event.target.value) })} />
+        </label>
+      )}
+      {node.data.kind === "model" && (
+        <>
+          <NumberField label={t.ttft} hint={t.hints.ttft} value={config.ttft_ms} onChange={(ttft_ms) => setConfig({ ttft_ms })} />
+          <NumberField label={t.token} hint={t.hints.token} value={config.token_ms} onChange={(token_ms) => setConfig({ token_ms })} />
+          <NumberField label={t.context} hint={t.hints.context} value={config.context_tokens} onChange={(context_tokens) => setConfig({ context_tokens })} />
+        </>
+      )}
+      {node.data.kind === "agent" && (
+        <>
+          <Stepper label={t.turns} hint={t.hints.turns} value={config.turns} min={1} max={8} onChange={(turns) => setConfig({ turns })} />
+          <Stepper label={t.maxTurns} hint={t.hints.maxTurns} value={config.max_turns} min={1} max={8} onChange={(max_turns) => setConfig({ max_turns })} />
+        </>
+      )}
+      {node.data.kind === "router" && (
+        <label>
+          <Tip label={t.easy(Math.round(config.easy_ratio * 100))} hint={t.hints.easy} />
+          <input type="range" min={0} max={1} step={0.05} value={config.easy_ratio} onChange={(event) => setConfig({ easy_ratio: Number(event.target.value) })} />
+        </label>
+      )}
+      {node.data.kind === "predictor" && (
+        <Stepper label={t.planSteps} hint={t.hints.steps} value={config.plan_steps} min={1} max={12} onChange={(plan_steps) => setConfig({ plan_steps })} />
+      )}
+      {node.data.kind === "lb" && (
+        <label>
+          <Tip label={t.prefix(Math.round(config.prefix_bias * 100))} hint={t.hints.prefix} />
+          <input type="range" min={0} max={1} step={0.05} value={config.prefix_bias} onChange={(event) => setConfig({ prefix_bias: Number(event.target.value) })} />
+        </label>
+      )}
       {node.data.kind === "gateway" && (
-        <NumberField label={t.limit} value={config.rate_limit_rps} onChange={(rate_limit_rps) => setConfig({ rate_limit_rps })} />
+        <NumberField label={t.limit} hint={t.hints.limit} value={config.rate_limit_rps} onChange={(rate_limit_rps) => setConfig({ rate_limit_rps })} />
       )}
       {node.data.kind === "db" && (
         <>
-          <NumberField label={t.writeLatency} value={config.write_latency_ms} onChange={(write_latency_ms) => setConfig({ write_latency_ms })} />
+          <NumberField label={t.writeLatency} hint={t.hints.writeLatency} value={config.write_latency_ms} onChange={(write_latency_ms) => setConfig({ write_latency_ms })} />
           <label>
-            {t.writeCapacity(Math.round(config.write_capacity_factor * 100))}
+            <Tip label={t.writeCapacity(Math.round(config.write_capacity_factor * 100))} hint={t.hints.writeCapacity} />
             <input
               type="range"
               min={0.05}
@@ -164,7 +217,7 @@ function NodeForm({
       {node.data.kind !== "traffic" && (
         <>
           <label>
-            {t.fault}
+            <Tip label={t.fault} hint={t.hints.fault} />
             <select value={fault.mode} onChange={(event) => setFault({ mode: event.target.value as typeof fault.mode })}>
               <option value="ok">{t.faultOk}</option>
               <option value="down">{t.faultDown}</option>
@@ -173,11 +226,12 @@ function NodeForm({
             </select>
           </label>
           {fault.mode === "slow" && (
-            <Stepper label={t.slower} value={fault.slow_factor} min={2} max={12} onChange={(slow_factor) => setFault({ slow_factor })} />
+            <Stepper label={t.slower} hint={t.hints.slower} value={fault.slow_factor} min={2} max={12} onChange={(slow_factor) => setFault({ slow_factor })} />
           )}
           {fault.mode === "degraded" && (
             <Stepper
               label={t.replicasOut}
+              hint={t.hints.replicasOut}
               value={fault.replicas_killed}
               min={1}
               max={Math.max(1, config.replicas)}
@@ -221,32 +275,35 @@ function EdgeForm({
   onSchedules: (schedules: Schedule[]) => void;
 }) {
   const { t } = usePrefs();
-  const data = edge.data ?? { reads: true, writes: true, retries: 0, circuit_breaker: false, timeout_ms: 0 };
+  const { snap } = useLive();
+  const data = edge.data ?? { reads: true, writes: true, retries: 0, circuit_breaker: false, timeout_ms: 0, retry_budget_rps: 0, retry_backoff: 1 };
+  const amplification = snap?.edges[edge.id]?.amplification ?? 1;
   const set = (patch: Partial<typeof data>) =>
     onEdge(edge.id, (current) => ({ ...current, data: { ...data, ...current.data, ...patch } }));
   return (
     <section>
       <p className="kicker">{t.wire}</p>
+      {amplification > 1.01 && <p className="quiet">{t.amplification(amplification.toFixed(2))}</p>}
       <label className="check">
         <input type="checkbox" checked={data.reads} onChange={(event) => set({ reads: event.target.checked })} />
-        {t.readsOn}
+        <Tip label={t.readsOn} hint={t.hints.reads} />
       </label>
       <label className="check">
         <input type="checkbox" checked={data.writes} onChange={(event) => set({ writes: event.target.checked })} />
-        {t.writesOn}
+        <Tip label={t.writesOn} hint={t.hints.writes} />
       </label>
-      <Stepper label={t.retries} value={data.retries} min={0} max={5} onChange={(retries) => set({ retries })} />
-      <NumberField label={t.timeout} value={data.timeout_ms ?? 0} onChange={(timeout_ms) => set({ timeout_ms: Math.max(0, timeout_ms) })} />
-      <p className="quiet">{t.timeoutHint}</p>
+      <Stepper label={t.retries} hint={t.hints.retries} value={data.retries} min={0} max={5} onChange={(retries) => set({ retries })} />
+      <NumberField label={t.retryBudget} hint={t.hints.retryBudget} value={data.retry_budget_rps ?? 0} onChange={(retry_budget_rps) => set({ retry_budget_rps: Math.max(0, retry_budget_rps) })} />
+      <NumberField label={t.retryBackoff} hint={t.hints.retryBackoff} value={data.retry_backoff ?? 1} onChange={(retry_backoff) => set({ retry_backoff: Math.max(1, retry_backoff) })} />
+      <NumberField label={t.timeout} hint={t.timeoutHint} value={data.timeout_ms ?? 0} onChange={(timeout_ms) => set({ timeout_ms: Math.max(0, timeout_ms) })} />
       <label className="check">
         <input
           type="checkbox"
           checked={data.circuit_breaker}
           onChange={(event) => set({ circuit_breaker: event.target.checked })}
         />
-        {t.breaker}
+        <Tip label={t.breaker} hint={t.breakerHint} />
       </label>
-      <p className="quiet">{t.breakerHint}</p>
       <ScheduleEditor
         items={schedules}
         kinds={["latency"]}
@@ -302,7 +359,7 @@ function ScheduleEditor({
         <div key={item.id} className="schedule">
           {kinds.length > 1 && (
             <label>
-              {t.fault}
+              <Tip label={t.fault} hint={t.hints.fault} />
               <select value={item.kind} onChange={(event) => update(item.id, { kind: event.target.value as Schedule["kind"] })}>
                 {kinds.map((kind) => (
                   <option key={kind} value={kind}>
@@ -312,14 +369,15 @@ function ScheduleEditor({
               </select>
             </label>
           )}
-          <NumberField label={t.startsAt} value={item.start_s} onChange={(start_s) => update(item.id, { start_s: Math.max(0, start_s) })} />
-          <NumberField label={t.lasts} value={item.duration_s} onChange={(duration_s) => update(item.id, { duration_s: Math.max(0, duration_s) })} />
+          <NumberField label={t.startsAt} hint={t.hints.startsAt} value={item.start_s} onChange={(start_s) => update(item.id, { start_s: Math.max(0, start_s) })} />
+          <NumberField label={t.lasts} hint={t.hints.lasts} value={item.duration_s} onChange={(duration_s) => update(item.id, { duration_s: Math.max(0, duration_s) })} />
           {item.kind === "slow" && (
-            <Stepper label={t.slower} value={item.slow_factor} min={2} max={12} onChange={(slow_factor) => update(item.id, { slow_factor })} />
+            <Stepper label={t.slower} hint={t.hints.slower} value={item.slow_factor} min={2} max={12} onChange={(slow_factor) => update(item.id, { slow_factor })} />
           )}
           {item.kind === "degraded" && (
             <Stepper
               label={t.replicasOut}
+              hint={t.hints.replicasOut}
               value={item.replicas_killed}
               min={1}
               max={12}
@@ -329,6 +387,7 @@ function ScheduleEditor({
           {item.kind === "latency" && (
             <NumberField
               label={t.extraLatency}
+              hint={t.hints.extraLatency}
               value={item.extra_latency_ms}
               onChange={(extra_latency_ms) => update(item.id, { extra_latency_ms: Math.max(0, extra_latency_ms) })}
             />
@@ -345,10 +404,19 @@ function ScheduleEditor({
   );
 }
 
-function NumberField({ label, value, onChange }: { label: string; value: number; onChange: (value: number) => void }) {
+function Tip({ label, hint }: { label: string; hint: string }) {
+  return (
+    <span className="hint">
+      <span className="hint-label">{label}</span>
+      <span className="hint-bubble" role="tooltip">{hint}</span>
+    </span>
+  );
+}
+
+function NumberField({ label, hint, value, onChange }: { label: string; hint: string; value: number; onChange: (value: number) => void }) {
   return (
     <label>
-      {label}
+      <Tip label={label} hint={hint} />
       <input
         type="number"
         min={0}
@@ -364,12 +432,14 @@ function NumberField({ label, value, onChange }: { label: string; value: number;
 
 function Stepper({
   label,
+  hint,
   value,
   min,
   max,
   onChange,
 }: {
   label: string;
+  hint: string;
   value: number;
   min: number;
   max: number;
@@ -378,7 +448,7 @@ function Stepper({
   const { t } = usePrefs();
   return (
     <div className="stepper">
-      <span>{label}</span>
+      <Tip label={label} hint={hint} />
       <div>
         <button type="button" onClick={() => onChange(Math.max(min, value - 1))} aria-label={t.less(label)}>
           −

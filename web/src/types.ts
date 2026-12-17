@@ -10,7 +10,12 @@ export type Kind =
   | "db"
   | "queue"
   | "worker"
-  | "external";
+  | "external"
+  | "model"
+  | "index"
+  | "agent"
+  | "router"
+  | "predictor";
 
 export type FaultMode = "ok" | "down" | "slow" | "degraded";
 export type LiveStatus = "ok" | "busy" | "hot" | "down" | "idle";
@@ -25,6 +30,14 @@ export type NodeConfig = {
   write_latency_ms: number;
   write_capacity_factor: number;
   timeout_ms: number;
+  ttft_ms: number;
+  token_ms: number;
+  context_tokens: number;
+  plan_steps: number;
+  turns: number;
+  max_turns: number;
+  easy_ratio: number;
+  prefix_bias: number;
 };
 
 export type Fault = {
@@ -43,6 +56,7 @@ export type Live = {
   queue: number;
   status: LiveStatus;
   rejected_rps: number;
+  fresh?: number;
 };
 
 export type ArchData = {
@@ -58,6 +72,8 @@ export type EdgeData = {
   retries: number;
   circuit_breaker: boolean;
   timeout_ms: number;
+  retry_budget_rps: number;
+  retry_backoff: number;
 };
 
 export type ArchNode = Node<ArchData, "arch">;
@@ -73,6 +89,11 @@ export type Fix = {
   workload: Partial<Workload>;
   nodes: Record<string, { config?: Partial<NodeConfig>; fault?: Partial<Fault> }>;
   edges: Record<string, Partial<EdgeData>>;
+};
+
+export type Objective = {
+  max_p95_ms: number | null;
+  max_error: number | null;
 };
 
 export type Schedule = {
@@ -109,11 +130,14 @@ export type DesignPayload = {
     retries: number;
     circuit_breaker: boolean;
     timeout_ms: number;
+    retry_budget_rps?: number;
+    retry_backoff?: number;
   }>;
   workload: Workload;
   story: string;
   fix: Fix | null;
   schedules?: Schedule[];
+  objective?: Objective | null;
   updated_at?: string | null;
 };
 
@@ -167,7 +191,7 @@ export type SimState = {
 export type Snapshot = {
   state: SimState;
   nodes: Record<string, Live>;
-  edges: Record<string, { rps: number }>;
+  edges: Record<string, { rps: number; amplification?: number }>;
   global: {
     offered_rps: number;
     success_rps: number;
@@ -180,6 +204,15 @@ export type Snapshot = {
     bottleneck_id: string | null;
   };
   model_note: string;
+  verdict?: {
+    set: boolean;
+    pass: boolean | null;
+    reasons: string[];
+    phase: string | null;
+    bottleneck?: string | null;
+    p95_ms?: number;
+    error_rate?: number;
+  };
   schedule?: {
     time_s: number;
     active: Array<{ id: string; target_id: string; target_name: string; kind: string }>;

@@ -22,6 +22,9 @@ type Props = {
   schedules: Schedule[];
   onSave: () => void;
   onExport: () => void;
+  onUndo: () => void;
+  onRedo: () => void;
+  onIac: () => void;
   onImport: (file: File) => void;
 };
 
@@ -108,8 +111,17 @@ export function TopBar(props: Props) {
         <button type="button" className="primary" onClick={props.onSave}>
           {t.save}
         </button>
+        <button type="button" onClick={props.onUndo}>
+          {t.undo}
+        </button>
+        <button type="button" onClick={props.onRedo}>
+          {t.redo}
+        </button>
         <button type="button" onClick={props.onExport}>
           {t.export}
+        </button>
+        <button type="button" onClick={props.onIac}>
+          {t.iac}
         </button>
         <label className="file">
           {t.import}

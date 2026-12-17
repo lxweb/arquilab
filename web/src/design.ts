@@ -1,5 +1,40 @@
-import type { ArchEdge, ArchNode, DesignPayload, EdgeData, Fix, Kind, KindInfo, Schedule, Workload } from "./types";
+import type { ArchEdge, ArchNode, DesignPayload, EdgeData, Fix, Kind, KindInfo, NodeConfig, Objective, Schedule, Workload } from "./types";
 import { EMPTY_FAULT } from "./types";
+
+export function fillConfig(config: Partial<NodeConfig> | undefined): NodeConfig {
+  return {
+    replicas: 1,
+    capacity_rps: 1,
+    latency_ms: 0,
+    max_queue: 1,
+    hit_rate: 0,
+    rate_limit_rps: 0,
+    write_latency_ms: 0,
+    write_capacity_factor: 1,
+    timeout_ms: 800,
+    ttft_ms: 0,
+    token_ms: 0,
+    context_tokens: 0,
+    plan_steps: 1,
+    turns: 1,
+    max_turns: 1,
+    easy_ratio: 1,
+    prefix_bias: 0,
+    ...config,
+  };
+}
+
+function fillEdge(edge: DesignPayload["edges"][number]): EdgeData {
+  return {
+    reads: edge.reads,
+    writes: edge.writes,
+    retries: edge.retries,
+    circuit_breaker: edge.circuit_breaker,
+    timeout_ms: edge.timeout_ms ?? 0,
+    retry_budget_rps: edge.retry_budget_rps ?? 0,
+    retry_backoff: edge.retry_backoff ?? 1,
+  };
+}
 
 export function fromDesign(design: DesignPayload): { nodes: ArchNode[]; edges: ArchEdge[] } {
   return {
@@ -12,7 +47,7 @@ export function fromDesign(design: DesignPayload): { nodes: ArchNode[]; edges: A
       data: {
         kind: node.type,
         name: node.name,
-        config: node.config,
+        config: fillConfig(node.config),
         fault: node.fault ?? { ...EMPTY_FAULT },
       },
     })),
@@ -21,13 +56,7 @@ export function fromDesign(design: DesignPayload): { nodes: ArchNode[]; edges: A
       source: edge.source,
       target: edge.target,
       type: "arch",
-      data: {
-        reads: edge.reads,
-        writes: edge.writes,
-        retries: edge.retries,
-        circuit_breaker: edge.circuit_breaker,
-        timeout_ms: edge.timeout_ms ?? 0,
-      },
+      data: fillEdge(edge),
     })),
   };
 }
@@ -40,6 +69,7 @@ export function toDesign(
   story: string,
   fix: Fix | null,
   schedules: Schedule[] = [],
+  objective: Objective | null = null,
 ): DesignPayload {
   return {
     name: name.trim() || "Sin nombre",
@@ -61,11 +91,14 @@ export function toDesign(
       retries: edge.data?.retries ?? 0,
       circuit_breaker: edge.data?.circuit_breaker ?? false,
       timeout_ms: edge.data?.timeout_ms ?? 0,
+      retry_budget_rps: edge.data?.retry_budget_rps ?? 0,
+      retry_backoff: edge.data?.retry_backoff ?? 1,
     })),
     workload,
     story,
     fix,
     schedules,
+    objective,
   };
 }
 
@@ -77,6 +110,8 @@ export function edgeDefaults(source?: Kind, target?: Kind): EdgeData {
     retries: 0,
     circuit_breaker: false,
     timeout_ms: 0,
+    retry_budget_rps: 0,
+    retry_backoff: 1,
   };
 }
 
@@ -92,7 +127,7 @@ export function makeNode(kind: KindInfo, index: number, nodes: ArchNode[]): Arch
     data: {
       kind: kind.type,
       name: count ? `${kind.label} ${count + 1}` : kind.label,
-      config: structuredClone(kind.defaults),
+      config: fillConfig(kind.defaults),
       fault: { ...EMPTY_FAULT },
     },
   };

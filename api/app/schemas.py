@@ -13,6 +13,11 @@ NodeType = Literal[
     "queue",
     "worker",
     "external",
+    "model",
+    "index",
+    "agent",
+    "router",
+    "predictor",
 ]
 
 FaultMode = Literal["ok", "down", "slow", "degraded"]
@@ -30,6 +35,14 @@ class NodeConfig(BaseModel):
     write_latency_ms: float = 12
     write_capacity_factor: float = 0.4
     timeout_ms: float = 800
+    ttft_ms: float = 0
+    token_ms: float = 0
+    context_tokens: float = 0
+    plan_steps: int = 1
+    turns: int = 1
+    max_turns: int = 1
+    easy_ratio: float = 1
+    prefix_bias: float = 0
 
 
 class FaultModel(BaseModel):
@@ -63,6 +76,8 @@ class DesignEdge(BaseModel):
     retries: int = 0
     circuit_breaker: bool = False
     timeout_ms: float = 0
+    retry_budget_rps: float = 0
+    retry_backoff: float = 1
 
 
 class Schedule(BaseModel):
@@ -77,6 +92,13 @@ class Schedule(BaseModel):
     slow_factor: float = 4
     replicas_killed: int = 1
     extra_latency_ms: float = 100
+
+
+class Objective(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    max_p95_ms: float | None = None
+    max_error: float | None = None
 
 
 class Workload(BaseModel):
@@ -101,6 +123,8 @@ class EdgePatch(BaseModel):
     retries: int | None = None
     circuit_breaker: bool | None = None
     timeout_ms: float | None = None
+    retry_budget_rps: float | None = None
+    retry_backoff: float | None = None
 
 
 class Fix(BaseModel):
@@ -117,14 +141,26 @@ class Design(BaseModel):
 
     id: str | None = None
     slug: str | None = None
-    name: str
+    name: str = ""
     nodes: list[DesignNode]
     edges: list[DesignEdge]
     workload: Workload = Field(default_factory=Workload)
     story: str = ""
     fix: Fix | None = None
     schedules: list[Schedule] = Field(default_factory=list)
+    objective: Objective | None = None
     updated_at: str | None = None
+
+
+class SweepRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    design: Design
+    knob: Literal["hit_rate", "replicas", "latency", "capacity", "timeout", "rps"]
+    start: float
+    end: float
+    step: float
+    target_id: str = ""
 
 
 class StepRequest(BaseModel):

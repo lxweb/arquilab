@@ -2,6 +2,7 @@ import { addEdge, ReactFlowProvider, useEdgesState, useNodesState, type Connecti
 import { useEffect, useRef, useState } from "react";
 import {
   createDesign,
+  downloadIac,
   getCatalog,
   getDesign,
   getHome,
@@ -21,9 +22,33 @@ import { TopBar } from "./components/TopBar";
 import { applyLocalFix, breakDesign, edgeDefaults, fromDesign, makeNode, toDesign } from "./design";
 import { caseTitle } from "./format";
 import { LiveContext } from "./live";
-import type { ArchEdge, ArchNode, DesignPayload, Fix, HomePayload, KindInfo, Origin, Schedule, Workload } from "./types";
+import type { ArchEdge, ArchNode, DesignPayload, Fix, HomePayload, KindInfo, Objective, Origin, Schedule, Workload } from "./types";
 import { usePrefs } from "./prefs";
 import { useSim } from "./useSim";
+
+type GraphShot = {
+  nodes: ArchNode[];
+  edges: ArchEdge[];
+  workload: Workload;
+  schedules: Schedule[];
+  name: string;
+  objective: Objective | null;
+};
+
+function shotOf(source: GraphShot): GraphShot {
+  return {
+    nodes: source.nodes.map((node) => ({
+      ...node,
+      position: { ...node.position },
+      data: { ...node.data, config: { ...node.data.config }, fault: { ...node.data.fault } },
+    })),
+    edges: source.edges.map((edge) => ({ ...edge, data: edge.data ? { ...edge.data } : edge.data })),
+    workload: { ...source.workload },
+    schedules: source.schedules.map((item) => ({ ...item })),
+    name: source.name,
+    objective: source.objective ? { ...source.objective } : null,
+  };
+}
 
 export function App() {
   return (
@@ -49,14 +74,16 @@ function Workbench() {
   const [notice, setNotice] = useState("");
   const [fix, setFix] = useState<Fix | null>(null);
   const [schedules, setSchedules] = useState<Schedule[]>([]);
+  const [objective, setObjective] = useState<Objective | null>(null);
   const [savedId, setSavedId] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [bootError, setBootError] = useState<string | null>(null);
   const [homeError, setHomeError] = useState<string | null>(null);
   const [viewToken, setViewToken] = useState(0);
-  const [selection, setSelection] = useState<{ nodeId: string | null; edgeId: string | null }>({
+  const [selection, setSelection] = useState<{ nodeId: string | null; edgeId: string | null; nodeIds: string[] }>({
     nodeId: null,
     edgeId: null,
+    nodeIds: [],
   });
 
   const payloadRef = useRef<DesignPayload>({
@@ -67,7 +94,7 @@ function Workbench() {
     story,
     fix,
   });
-  payloadRef.current = toDesign(name, nodes, edges, workload, story, fix, schedules);
+  payloadRef.current = toDesign(name, nodes, edges, workload, story, fix, schedules, objective);
   const sim = useSim(() => payloadRef.current, t.simFail);
   const openRef = useRef<(design: DesignPayload, asSaved: boolean, next: Origin) => void>(() => {});
   const playTimer = useRef(0);
@@ -80,6 +107,89 @@ function Workbench() {
   const busy = useRef(false);
   const snapRef = useRef(sim.snap);
   snapRef.current = sim.snap;
+  const graphRef = useRef({ nodes, edges, workload, schedules, name, objective });
+  graphRef.current = { nodes, edges, workload, schedules, name, objective };
+  const past = useRef<GraphShot[]>([]);
+  const future = useRef<GraphShot[]>([]);
+  const restoring = useRef(false);
+  const recorded = useRef(false);
+  const dragging = useRef(false);
+  const clip = useRef<GraphShot | null>(null);
+  const undoRef = useRef<() => void>(() => {});
+  const redoRef = useRef<() => void>(() => {});
+  const copyRef = useRef<() => void>(() => {});
+  const pasteRef = useRef<() => void>(() => {});
+
+  function rememberEdit() {
+    if (restoring.current || recorded.current) return;
+    recorded.current = true;
+    past.current.push(shotOf(graphRef.current));
+    if (past.current.length > 80) past.current.shift();
+    future.current = [];
+    queueMicrotask(() => {
+      recorded.current = false;
+    });
+  }
+
+  function restore(shot: GraphShot) {
+    restoring.current = true;
+    setNodes(shot.nodes);
+    setEdges(shot.edges);
+    setWorkload(shot.workload);
+    setSchedules(shot.schedules);
+    setName(shot.name);
+    setObjective(shot.objective);
+    sim.reset();
+    queueMicrotask(() => {
+      restoring.current = false;
+    });
+  }
+
+  undoRef.current = () => {
+    const shot = past.current.pop();
+    if (!shot) return;
+    future.current.push(shotOf(graphRef.current));
+    restore(shot);
+  };
+  redoRef.current = () => {
+    const shot = future.current.pop();
+    if (!shot) return;
+    past.current.push(shotOf(graphRef.current));
+    restore(shot);
+  };
+  copyRef.current = () => {
+    const ids = new Set(selection.nodeIds.length ? selection.nodeIds : selection.nodeId ? [selection.nodeId] : []);
+    if (ids.size === 0) return;
+    const chosen = nodes.filter((node) => ids.has(node.id));
+    const wires = edges.filter((edge) => ids.has(edge.source) && ids.has(edge.target));
+    clip.current = shotOf({ nodes: chosen, edges: wires, workload, schedules, name, objective });
+  };
+  pasteRef.current = () => {
+    const data = clip.current;
+    if (!data || data.nodes.length === 0) return;
+    rememberEdit();
+    const ids = new Map<string, string>();
+    const copies = data.nodes.map((node) => {
+      const id = `${node.data.kind}-${Math.random().toString(36).slice(2, 8)}`;
+      ids.set(node.id, id);
+      return {
+        ...node,
+        id,
+        selected: true,
+        position: { x: node.position.x + 40, y: node.position.y + 40 },
+        data: { ...node.data, config: { ...node.data.config }, fault: { ...node.data.fault } },
+      };
+    });
+    const wires = data.edges.flatMap((edge) => {
+      const source = ids.get(edge.source);
+      const target = ids.get(edge.target);
+      if (!source || !target) return [];
+      return [{ ...edge, id: `e-${Math.random().toString(36).slice(2, 10)}`, source, target, data: edge.data ? { ...edge.data } : edge.data }];
+    });
+    setNodes((current) => [...current.map((node) => ({ ...node, selected: false })), ...copies]);
+    setEdges((current) => [...current, ...wires]);
+    setSelection({ nodeId: copies[0]?.id ?? null, edgeId: null, nodeIds: copies.map((node) => node.id) });
+  };
 
   openRef.current = (design, asSaved, next) => {
     window.clearTimeout(playTimer.current);
@@ -92,11 +202,14 @@ function Workbench() {
     setNotice("");
     setFix(design.fix ?? null);
     setSchedules(design.schedules ?? []);
+    setObjective(design.objective ?? null);
     setOrigin(next);
     originRef.current = next;
     loaded.current = next;
     setSavedId(asSaved ? design.id ?? null : null);
-    setSelection({ nodeId: null, edgeId: null });
+    setSelection({ nodeId: null, edgeId: null, nodeIds: [] });
+    past.current = [];
+    future.current = [];
     setViewToken((value) => value + 1);
     recoverAfter.current = null;
     sim.setPlaying(false);
@@ -145,6 +258,27 @@ function Workbench() {
       if (placeRef.current !== "bench") return;
       const tag = (event.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const key = event.key.toLowerCase();
+      if ((event.ctrlKey || event.metaKey) && key === "z") {
+        event.preventDefault();
+        if (event.shiftKey) redoRef.current();
+        else undoRef.current();
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && key === "y") {
+        event.preventDefault();
+        redoRef.current();
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && key === "c") {
+        copyRef.current();
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && key === "v") {
+        event.preventDefault();
+        pasteRef.current();
+        return;
+      }
       if (event.code !== "Space") return;
       event.preventDefault();
       sim.setPlaying((value) => !value);
@@ -201,7 +335,19 @@ function Workbench() {
     const target = nodes.find((node) => node.id === connection.target);
     const id = `e-${Math.random().toString(36).slice(2, 10)}`;
     const data = edgeDefaults(source?.data.kind, target?.data.kind);
+    rememberEdit();
     setEdges((current) => addEdge({ ...connection, id, type: "arch", data }, current));
+  };
+
+  const changeNodes: typeof onNodesChange = (changes) => {
+    const starts = changes.some((change) => change.type === "position" && change.dragging && !dragging.current);
+    if (starts || changes.some((change) => change.type === "remove")) rememberEdit();
+    dragging.current = changes.some((change) => change.type === "position" && Boolean(change.dragging));
+    onNodesChange(changes);
+  };
+  const changeEdges: typeof onEdgesChange = (changes) => {
+    if (changes.some((change) => change.type === "remove")) rememberEdit();
+    onEdgesChange(changes);
   };
 
   const group = origin.kind === "study" ? t.study : origin.kind === "base" ? t.baseWord : t.project;
@@ -245,6 +391,7 @@ function Workbench() {
           }}
           onSpeed={sim.setSpeed}
           onBreak={() => {
+            rememberEdit();
             const next = breakDesign(nodes, edges, workload, {
               cold: t.breakCold,
               external: t.breakExternal,
@@ -263,11 +410,15 @@ function Workbench() {
           schedules={schedules}
           onSave={() => void save()}
           onExport={exportJson}
+          onUndo={() => undoRef.current()}
+          onRedo={() => redoRef.current()}
+          onIac={() => void downloadIac(payloadRef.current).catch((err) => sim.setError(err instanceof Error ? err.message : t.saveFail))}
           onImport={(file) => void guard(() => importJson(file))}
         />
         <Sidebar
           catalog={catalog}
           onAdd={(kind) => {
+            rememberEdit();
             setNodes((current) => [...current, makeNode(kind, current.length, current)]);
             setViewToken((value) => value + 1);
           }}
@@ -275,8 +426,8 @@ function Workbench() {
         <FlowCanvas
           nodes={nodes}
           edges={edges}
-          onNodesChange={onNodesChange}
-          onEdgesChange={onEdgesChange}
+          onNodesChange={changeNodes}
+          onEdgesChange={changeEdges}
           onConnect={onConnect}
           viewToken={viewToken}
           story={story}
@@ -285,7 +436,9 @@ function Workbench() {
           onFix={applyFix}
           onSelect={(next) =>
             setSelection((current) =>
-              current.nodeId === next.nodeId && current.edgeId === next.edgeId ? current : next,
+              current.nodeId === next.nodeId && current.edgeId === next.edgeId && current.nodeIds.join() === next.nodeIds.join()
+                ? current
+                : next,
             )
           }
         />
@@ -293,14 +446,30 @@ function Workbench() {
           node={nodes.find((node) => node.id === selection.nodeId)}
           edge={edges.find((edge) => edge.id === selection.edgeId)}
           snap={sim.snap}
-          onNode={(id, patch) => setNodes((current) => current.map((node) => (node.id === id ? patch(node) : node)))}
-          onEdge={(id, patch) => setEdges((current) => current.map((edge) => (edge.id === id ? patch(edge) : edge)))}
+          onNode={(id, patch) => {
+            rememberEdit();
+            setNodes((current) => current.map((node) => (node.id === id ? patch(node) : node)));
+          }}
+          onEdge={(id, patch) => {
+            rememberEdit();
+            setEdges((current) => current.map((edge) => (edge.id === id ? patch(edge) : edge)));
+          }}
           schedules={schedules}
-          onSchedules={setSchedules}
+          onSchedules={(next) => {
+            rememberEdit();
+            setSchedules(next);
+          }}
+          design={payloadRef.current}
+          objective={objective}
+          onObjective={(next) => {
+            rememberEdit();
+            setObjective(next);
+          }}
           onDeleteNode={removeNode}
           onDeleteEdge={(id) => {
+            rememberEdit();
             setEdges((current) => current.filter((edge) => edge.id !== id));
-            setSelection({ nodeId: null, edgeId: null });
+            setSelection({ nodeId: null, edgeId: null, nodeIds: [] });
           }}
         />
       </div>
@@ -389,6 +558,7 @@ function Workbench() {
 
   function applyFix() {
     if (!fix) return;
+    rememberEdit();
     const next = applyLocalFix(nodes, edges, workload, fix);
     setNodes(next.nodes);
     setEdges(next.edges);
@@ -403,9 +573,10 @@ function Workbench() {
   }
 
   function removeNode(id: string) {
+    rememberEdit();
     setNodes((current) => current.filter((node) => node.id !== id));
     setEdges((current) => current.filter((edge) => edge.source !== id && edge.target !== id));
-    setSelection({ nodeId: null, edgeId: null });
+    setSelection({ nodeId: null, edgeId: null, nodeIds: [] });
   }
 
   function blank(label: string) {
@@ -424,6 +595,9 @@ function Workbench() {
     setNotice("");
     setFix(null);
     setSchedules([]);
+    setObjective(null);
+    past.current = [];
+    future.current = [];
     setSavedId(null);
     setViewToken((value) => value + 1);
     recoverAfter.current = null;
@@ -456,7 +630,7 @@ function Workbench() {
   }
 
   async function save() {
-    const payload = toDesign(name, nodes, edges, workload, story, fix, schedules);
+    const payload = toDesign(name, nodes, edges, workload, story, fix, schedules, objective);
     try {
       const stored = savedId ? await updateDesign(savedId, payload) : await createDesign(payload);
       const id = stored.id ?? null;
@@ -478,7 +652,7 @@ function Workbench() {
   }
 
   function exportJson() {
-    const payload = toDesign(name, nodes, edges, workload, story, fix, schedules);
+    const payload = toDesign(name, nodes, edges, workload, story, fix, schedules, objective);
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -500,6 +674,7 @@ function Workbench() {
         story: raw.story || "",
         fix: raw.fix ?? null,
         schedules: raw.schedules ?? [],
+        objective: raw.objective ?? null,
       });
       if (!stored.id) throw new Error(t.saveFail);
       setHome(await remember("project", stored.id));

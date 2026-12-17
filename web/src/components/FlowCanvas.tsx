@@ -29,7 +29,7 @@ type Props = {
   notice: string;
   fix: Fix | null;
   onFix: () => void;
-  onSelect: (selection: { nodeId: string | null; edgeId: string | null }) => void;
+  onSelect: (selection: { nodeId: string | null; edgeId: string | null; nodeIds: string[] }) => void;
 };
 
 export function FlowCanvas(props: Props) {
@@ -46,12 +46,16 @@ export function FlowCanvas(props: Props) {
         onSelectionChange={({ nodes: selectedNodes, edges: selectedEdges }) =>
           props.onSelect({
             nodeId: selectedNodes[0]?.id ?? null,
-            edgeId: selectedNodes[0] ? null : (selectedEdges[0]?.id ?? null),
+            edgeId: selectedNodes.length ? null : (selectedEdges[0]?.id ?? null),
+            nodeIds: selectedNodes.map((node) => node.id),
           })
         }
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         fitView
+        multiSelectionKeyCode="Shift"
+        selectionKeyCode="Shift"
+        selectionOnDrag={false}
         deleteKeyCode={["Backspace", "Delete"]}
         proOptions={{ hideAttribution: false }}
         isValidConnection={(connection) =>

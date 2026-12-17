@@ -372,4 +372,99 @@ def test_loose_timeout_does_not_fail_a_fast_call():
     design.edges[0].timeout_ms = 500
     snap = run(design, ticks=4)
     assert snap["global"]["p50_ms"] == pytest.approx(30, abs=1)
+
+
+def test_retry_budget_caps_extra_load():
+    open_budget = chain(
+        workload={"rps": 20},
+        app={"capacity_rps": 15, "replicas": 1, "max_queue": 1},
+    )
+    open_budget.edges[0].retries = 3
+    capped = open_budget.model_copy(deep=True)
+    capped.edges[0].retry_budget_rps = 5
+    loose = run(open_budget, ticks=12)
+    tight = run(capped, ticks=12)
+    assert loose["edges"]["e1"]["amplification"] > tight["edges"]["e1"]["amplification"]
+    assert tight["nodes"]["api"]["arrival_rps"] < loose["nodes"]["api"]["arrival_rps"]
+
+
+def test_cold_index_stays_stale_while_the_model_works():
+    design = Design(
+        workload=Workload(rps=10, read_ratio=1),
+        nodes=[
+            node("users", "traffic"),
+            node("index", "index", hit_rate=0, latency_ms=5, capacity_rps=500),
+            node("model", "model", capacity_rps=40, ttft_ms=20, token_ms=1, context_tokens=8),
+        ],
+        edges=[edge("e1", "users", "index"), edge("e2", "index", "model")],
+    )
+    cold = run(design, ticks=4)
+    assert cold["nodes"]["index"]["fresh"] == 0
+    assert cold["nodes"]["model"]["arrival_rps"] == pytest.approx(10, abs=0.5)
+    warm = design.model_copy(deep=True)
+    warm.nodes[1].config.hit_rate = 0.9
+    warmed = run(warm, ticks=4)
+    assert warmed["nodes"]["index"]["fresh"] == pytest.approx(0.9)
+    assert warmed["nodes"]["model"]["arrival_rps"] == pytest.approx(10, abs=0.5)
+
+
+def test_agent_turn_cap_sheds_the_extra():
+    design = Design(
+        workload=Workload(rps=10, read_ratio=1),
+        nodes=[
+            node("users", "traffic"),
+            node("agent", "agent", turns=4, max_turns=2, capacity_rps=200, latency_ms=2),
+            node("tool", "app", replicas=1, capacity_rps=80, latency_ms=5),
+        ],
+        edges=[edge("e1", "users", "agent"), edge("e2", "agent", "tool")],
+    )
+    snap = run(design, ticks=4)
+    assert snap["nodes"]["tool"]["arrival_rps"] == pytest.approx(20, abs=1)
+    assert snap["nodes"]["agent"]["error_rate"] > 0.2
+
+
+def test_router_share_moves_the_bottleneck():
+    design = Design(
+        workload=Workload(rps=20, read_ratio=1),
+        nodes=[
+            node("users", "traffic"),
+            node("router", "router", easy_ratio=0.1, capacity_rps=1000, latency_ms=1),
+            node("small", "model", capacity_rps=40, ttft_ms=5, token_ms=0, context_tokens=0, latency_ms=5),
+            node("large", "model", capacity_rps=4, ttft_ms=20, token_ms=0, context_tokens=0, latency_ms=10),
+        ],
+        edges=[edge("e1", "users", "router"), edge("e2", "router", "small"), edge("e3", "router", "large")],
+    )
+    heavy = run(design, ticks=5)
+    assert heavy["global"]["bottleneck_id"] == "large"
+    lighter = design.model_copy(deep=True)
+    lighter.nodes[1].config.easy_ratio = 0.9
+    moved = run(lighter, ticks=5)
+    assert moved["global"]["bottleneck_id"] != "large"
+
+
+def test_plan_steps_raise_latency_without_tokens():
+    short = Design(
+        workload=Workload(rps=4, read_ratio=1),
+        nodes=[node("users", "traffic"), node("pred", "predictor", latency_ms=10, plan_steps=1, token_ms=9, capacity_rps=40)],
+        edges=[edge("e1", "users", "pred")],
+    )
+    long = short.model_copy(deep=True)
+    long.nodes[1].config.plan_steps = 6
+    assert run(long, ticks=3)["nodes"]["pred"]["p50_ms"] > run(short, ticks=3)["nodes"]["pred"]["p50_ms"] * 2
+
+
+def test_prefix_bias_heats_the_first_replica_path():
+    design = Design(
+        workload=Workload(rps=20, read_ratio=1),
+        nodes=[
+            node("users", "traffic"),
+            node("lb", "lb", prefix_bias=0.8, capacity_rps=1000),
+            node("a", "app", replicas=1, capacity_rps=100, latency_ms=5),
+            node("b", "app", replicas=1, capacity_rps=100, latency_ms=5),
+        ],
+        edges=[edge("e1", "users", "lb"), edge("e2", "lb", "a"), edge("e3", "lb", "b")],
+    )
+    snap = run(design, ticks=3)
+    assert snap["nodes"]["a"]["arrival_rps"] > snap["nodes"]["b"]["arrival_rps"] * 2
+
     assert snap["global"]["error_rate"] < 0.02

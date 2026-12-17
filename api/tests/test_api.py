@@ -34,7 +34,14 @@ def test_home_study_path_projects_and_resume(tmp_path, monkeypatch):
     design = web_cache().model_dump(mode="json")
     with TestClient(app) as client:
         home = client.get("/api/home").json()
-        assert [item["slug"] for item in home["study"]] == ["cache-frio", "replica-caida", "tormenta"]
+        assert [item["slug"] for item in home["study"]] == [
+            "cache-frio",
+            "replica-caida",
+            "lenta",
+            "pico",
+            "cola-sin-workers",
+            "tormenta",
+        ]
         assert all(item["status"] == "new" for item in home["study"])
         assert home["resume"] is None
         assert home["projects"] == []

@@ -89,3 +89,50 @@ export function simulateStep(design: DesignPayload, state: SimState, dt: number)
     body: JSON.stringify({ design, state, dt }),
   });
 }
+
+export type TrialPoint = {
+  rps: number;
+  value?: number;
+  p50_ms: number;
+  p95_ms: number;
+  error_rate: number;
+  bottleneck: string | null;
+  healthy: boolean;
+};
+
+export function rampDesign(design: DesignPayload) {
+  return request<{ steps: TrialPoint[]; break: TrialPoint | null; last_healthy: TrialPoint | null }>("/api/simulate/ramp", {
+    method: "POST",
+    body: JSON.stringify(design),
+  });
+}
+
+export function sweepDesign(design: DesignPayload, knob: string, start: number, end: number, step: number, targetId: string) {
+  return request<{ points: TrialPoint[]; first_unhealthy: TrialPoint | null }>("/api/simulate/sweep", {
+    method: "POST",
+    body: JSON.stringify({ design, knob, start, end, step, target_id: targetId }),
+  });
+}
+
+export function compareDesigns(before: DesignPayload, after: DesignPayload) {
+  return request<{ inputs: string[]; results: string[]; before: TrialPoint; after: TrialPoint }>("/api/simulate/compare", {
+    method: "POST",
+    body: JSON.stringify({ before, after }),
+  });
+}
+
+export async function downloadIac(design: DesignPayload) {
+  const response = await fetch("/api/export/iac", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Accept-Language": apiLocale },
+    body: JSON.stringify(design),
+  });
+  if (!response.ok) throw new Error(await response.text());
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "arquilab-iac.zip";
+  link.click();
+  URL.revokeObjectURL(url);
+}

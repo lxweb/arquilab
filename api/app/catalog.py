@@ -36,9 +36,14 @@ KIND_DEFAULTS: dict[str, dict] = {
     "queue": dict(capacity_rps=8000, latency_ms=2, max_queue=5000),
     "worker": dict(replicas=2, capacity_rps=30, latency_ms=40, max_queue=200),
     "external": dict(capacity_rps=40, latency_ms=120, max_queue=40),
+    "model": dict(capacity_rps=20, latency_ms=30, ttft_ms=40, token_ms=2, context_tokens=64, max_queue=40),
+    "index": dict(capacity_rps=2000, latency_ms=8, hit_rate=0.2, max_queue=100),
+    "agent": dict(capacity_rps=80, latency_ms=6, turns=4, max_turns=4, max_queue=40),
+    "router": dict(capacity_rps=5000, latency_ms=1, easy_ratio=0.9, max_queue=20),
+    "predictor": dict(capacity_rps=40, latency_ms=15, plan_steps=4, max_queue=20),
 }
 
-KINDS = ("traffic", "cdn", "lb", "gateway", "app", "cache", "db", "queue", "worker", "external")
+KINDS = ("traffic", "cdn", "lb", "gateway", "app", "cache", "db", "queue", "worker", "external", "model", "index", "agent", "router", "predictor")
 
 
 def config_for(kind: str, **overrides) -> NodeConfig:
@@ -279,11 +284,143 @@ def tormenta(lang: str = "es") -> Design:
     )
 
 
+def lenta(lang: str = "es") -> Design:
+    copy = text(lang)
+    slow = E("e2", "api", "ext")
+    slow.timeout_ms = 0
+    return Design(
+        slug="lenta",
+        name=copy["slow_name"],
+        story=copy["slow_story"],
+        workload=Workload(rps=25, read_ratio=1),
+        nodes=[
+            N("users", "traffic", copy["users"], 40, 180),
+            N("api", "app", "API", 360, 180, replicas=2, capacity_rps=40, latency_ms=20, max_queue=30),
+            N("ext", "external", copy["provider"], 700, 180, capacity_rps=30, latency_ms=700, max_queue=10),
+        ],
+        edges=[E("e1", "users", "api"), slow],
+        fix=Fix(summary=copy["slow_fix"], edges={"e2": EdgePatch(timeout_ms=40)}),
+    )
+
+
+def pico(lang: str = "es") -> Design:
+    copy = text(lang)
+    return Design(
+        slug="pico",
+        name=copy["spike_name"],
+        story=copy["spike_story"],
+        workload=Workload(rps=180, read_ratio=1),
+        nodes=[
+            N("users", "traffic", copy["users"], 40, 180),
+            N("gw", "gateway", "Gateway", 340, 180, rate_limit_rps=5000, latency_ms=3),
+            N("api", "app", "API", 660, 180, replicas=1, capacity_rps=40, latency_ms=20, max_queue=20),
+        ],
+        edges=[E("e1", "users", "gw"), E("e2", "gw", "api")],
+        fix=Fix(summary=copy["spike_fix"], nodes={"gw": NodePatch(config={"rate_limit_rps": 80})}),
+    )
+
+
+def cola_sin_workers(lang: str = "es") -> Design:
+    copy = text(lang)
+    return Design(
+        slug="cola-sin-workers",
+        name=copy["backlog_name"],
+        story=copy["backlog_story"],
+        workload=Workload(rps=40, read_ratio=1),
+        nodes=[
+            N("users", "traffic", copy["users"], 40, 180),
+            N("api", "app", "API", 320, 180, replicas=2, capacity_rps=80, latency_ms=12),
+            N("queue", "queue", copy["queue"], 600, 180, max_queue=5000),
+            N("worker", "worker", "Worker", 900, 180, replicas=1, capacity_rps=8, latency_ms=30),
+        ],
+        edges=[E("e1", "users", "api"), E("e2", "api", "queue"), E("e3", "queue", "worker")],
+        fix=Fix(summary=copy["backlog_fix"], nodes={"worker": NodePatch(config={"replicas": 4})}),
+    )
+
+
+def ai_templates(lang: str = "es") -> list[Design]:
+    copy = text(lang)
+    solo = Design(
+        slug="modelo",
+        name=copy["solo_model_name"],
+        story=copy["solo_model_story"],
+        workload=Workload(rps=8, read_ratio=1),
+        nodes=[
+            N("users", "traffic", copy["users"], 40, 180),
+            N("model", "model", "Modelo", 360, 180, capacity_rps=12, ttft_ms=40, token_ms=2, context_tokens=32),
+        ],
+        edges=[E("e1", "users", "model")],
+    )
+    rag = Design(
+        slug="rag",
+        name=copy["rag_name"],
+        story=copy["rag_story"],
+        workload=Workload(rps=12, read_ratio=1),
+        nodes=[
+            N("users", "traffic", copy["users"], 40, 180),
+            N("index", "index", "Índice", 340, 180, hit_rate=0, latency_ms=6, capacity_rps=500),
+            N("model", "model", "Modelo", 660, 180, capacity_rps=20, ttft_ms=30, token_ms=1, context_tokens=16),
+        ],
+        edges=[E("e1", "users", "index"), E("e2", "index", "model")],
+    )
+    agents = Design(
+        slug="agentes",
+        name=copy["agents_name"],
+        story=copy["agents_story"],
+        workload=Workload(rps=10, read_ratio=1),
+        nodes=[
+            N("users", "traffic", copy["users"], 40, 180),
+            N("agent", "agent", "Agente", 340, 180, turns=4, max_turns=4, capacity_rps=100, latency_ms=4),
+            N("tool", "app", "Herramienta", 660, 180, replicas=1, capacity_rps=15, latency_ms=20, max_queue=20),
+        ],
+        edges=[E("e1", "users", "agent"), E("e2", "agent", "tool")],
+    )
+    cascade = Design(
+        slug="cascada",
+        name=copy["cascade_name"],
+        story=copy["cascade_story"],
+        workload=Workload(rps=30, read_ratio=1),
+        nodes=[
+            N("users", "traffic", copy["users"], 40, 160),
+            N("router", "router", "Router", 320, 160, easy_ratio=0.1),
+            N("small", "model", "Chico", 620, 40, capacity_rps=40, ttft_ms=10, token_ms=1, context_tokens=8),
+            N("large", "model", "Grande", 620, 280, capacity_rps=8, ttft_ms=80, token_ms=4, context_tokens=32),
+        ],
+        edges=[E("e1", "users", "router"), E("e2", "router", "small"), E("e3", "router", "large")],
+    )
+    tiers = Design(
+        slug="dos-pisos",
+        name=copy["tiers_name"],
+        story=copy["tiers_story"],
+        workload=Workload(rps=24, read_ratio=1),
+        nodes=[
+            N("users", "traffic", copy["users"], 40, 160),
+            N("router", "router", "Router", 320, 160, easy_ratio=0.75),
+            N("small", "model", "Chico", 640, 40, capacity_rps=30, ttft_ms=8, token_ms=1, context_tokens=8),
+            N("large", "model", "Grande", 640, 300, capacity_rps=6, ttft_ms=90, token_ms=3, context_tokens=40),
+        ],
+        edges=[E("e1", "users", "router"), E("e2", "router", "small"), E("e3", "router", "large")],
+    )
+    jepa = Design(
+        slug="jepa",
+        name=copy["jepa_name"],
+        story=copy["jepa_story"],
+        workload=Workload(rps=6, read_ratio=1),
+        nodes=[
+            N("users", "traffic", copy["users"], 40, 180),
+            N("predictor", "predictor", "JEPA", 360, 180, latency_ms=20, plan_steps=2, token_ms=0, capacity_rps=20),
+            N("act", "app", "Acción", 680, 180, replicas=1, capacity_rps=30, latency_ms=15),
+        ],
+        edges=[E("e1", "users", "predictor"), E("e2", "predictor", "act")],
+    )
+    return [solo, rag, agents, cascade, tiers, jepa]
+
+
 def templates(lang: str = "es") -> list[Design]:
-    return [web_cache(lang), cola(lang), monolito(lang), micro(lang)]
+    return [web_cache(lang), cola(lang), monolito(lang), micro(lang), *ai_templates(lang)]
 
 
-STUDY_ORDER = ("cache-frio", "replica-caida", "tormenta")
+STUDY_ORDER = ("cache-frio", "replica-caida", "lenta", "pico", "cola-sin-workers", "tormenta")
 
 
 def study_slugs() -> list[str]:
@@ -294,6 +431,9 @@ def incidents(lang: str = "es") -> list[Design]:
     built = {
         "cache-frio": cache_frio(lang),
         "replica-caida": replica_caida(lang),
+        "lenta": lenta(lang),
+        "pico": pico(lang),
+        "cola-sin-workers": cola_sin_workers(lang),
         "tormenta": tormenta(lang),
     }
     return [built[slug] for slug in STUDY_ORDER]

@@ -51,6 +51,7 @@ export function ArchNodeView({ data, id }: NodeProps<ArchNode>) {
         {live && util >= 1 && <span className="hot">×{util.toFixed(1)}</span>}
         {live && live.error_rate >= 0.01 && <span className="hot">{pct(live.error_rate)}</span>}
         {live && data.kind === "queue" && live.queue >= 1 && <span className="dim">{Math.round(live.queue)} cola</span>}
+        {live && data.kind === "index" && live.fresh != null && <span className="dim">{t.fresh(Math.round(live.fresh * 100))}</span>}
       </footer>
       <Handle type="source" position={Position.Right} className="handle" />
     </article>
