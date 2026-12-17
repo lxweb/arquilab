@@ -3,11 +3,25 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.catalog import apply_fix, find_blueprint, incidents, kinds, templates
+from app.catalog import apply_fix, find_blueprint, incidents, kinds, study_slugs, templates
 from app.copybook import normalize, text
 from app.engine import step
-from app.schemas import Design, StepRequest
-from app.store import create_design, delete_design, get_design, init_db, list_designs, update_design
+from app.schemas import Design, OpenRequest, RunReport, StepRequest
+from app.store import (
+    clear_resume,
+    create_design,
+    delete_design,
+    get_design,
+    get_resume,
+    init_db,
+    list_designs,
+    list_marks,
+    list_runs,
+    mark_study,
+    save_run,
+    set_resume,
+    update_design,
+)
 
 
 @asynccontextmanager
@@ -47,6 +61,82 @@ def list_templates(request: Request):
 @app.get("/api/incidents")
 def list_incidents(request: Request):
     return [item.model_dump() for item in incidents(_lang(request))]
+
+
+def _home(lang: str) -> dict:
+    marks = list_marks()
+    study = [
+        {"slug": design.slug, "name": design.name, "status": marks.get(design.slug or "", "new")}
+        for design in incidents(lang)
+    ]
+    runs = list_runs()
+    projects = []
+    for design in list_designs():
+        projects.append(
+            {
+                "id": design.id,
+                "name": design.name,
+                "updated_at": design.updated_at,
+                "run": runs.get(design.id or ""),
+            }
+        )
+    return {"resume": _resume(lang), "study": study, "projects": projects}
+
+
+def _resume(lang: str) -> dict | None:
+    row = get_resume()
+    if row is None:
+        return None
+    kind, ref = row["kind"], row["ref"]
+    if kind == "project":
+        design = get_design(ref)
+        if design is None:
+            clear_resume()
+            return None
+        return {"kind": "project", "ref": ref, "name": design.name}
+    design = find_blueprint(ref, lang)
+    if design is None or (kind == "study" and ref not in study_slugs()):
+        clear_resume()
+        return None
+    return {"kind": kind, "ref": ref, "name": design.name}
+
+
+@app.get("/api/home")
+def home(request: Request):
+    return _home(_lang(request))
+
+
+@app.post("/api/open")
+def open_place(body: OpenRequest, request: Request):
+    lang = _lang(request)
+    copy = text(lang)
+    if body.kind == "study":
+        if body.ref not in study_slugs():
+            raise HTTPException(status_code=404, detail=copy["missing_blueprint"])
+        mark_study(body.ref, "started")
+    elif body.kind == "project":
+        if get_design(body.ref) is None:
+            raise HTTPException(status_code=404, detail=copy["missing_design"])
+    elif find_blueprint(body.ref, lang) is None or body.ref in study_slugs():
+        raise HTTPException(status_code=404, detail=copy["missing_blueprint"])
+    set_resume(body.kind, body.ref)
+    return _home(lang)
+
+
+@app.post("/api/study/{slug}/resolve")
+def resolve_study(slug: str, request: Request):
+    lang = _lang(request)
+    if slug not in study_slugs():
+        raise HTTPException(status_code=404, detail=text(lang)["missing_blueprint"])
+    mark_study(slug, "resolved")
+    return _home(lang)
+
+
+@app.put("/api/designs/{design_id}/run")
+def put_run(design_id: str, report: RunReport, request: Request):
+    if get_design(design_id) is None:
+        raise HTTPException(status_code=404, detail=text(_lang(request))["missing_design"])
+    return save_run(design_id, report.bottleneck, report.error_rate, report.p95_ms)
 
 
 @app.get("/api/blueprints/{slug}")

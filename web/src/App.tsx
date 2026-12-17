@@ -1,13 +1,27 @@
 import { addEdge, ReactFlowProvider, useEdgesState, useNodesState, type Connection } from "@xyflow/react";
 import { useEffect, useRef, useState } from "react";
-import { createDesign, getCatalog, getDesigns, getIncidents, getTemplates, removeDesign, updateDesign } from "./api";
+import {
+  createDesign,
+  getCatalog,
+  getDesign,
+  getHome,
+  getIncidents,
+  getTemplates,
+  putRun,
+  remember,
+  removeDesign,
+  resolveStudy,
+  updateDesign,
+} from "./api";
 import { FlowCanvas } from "./components/FlowCanvas";
+import { Home } from "./components/Home";
 import { Inspector } from "./components/Inspector";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { applyLocalFix, breakDesign, edgeDefaults, fromDesign, makeNode, toDesign } from "./design";
+import { caseTitle } from "./format";
 import { LiveContext } from "./live";
-import type { ArchEdge, ArchNode, DesignPayload, Fix, KindInfo, Workload } from "./types";
+import type { ArchEdge, ArchNode, DesignPayload, Fix, HomePayload, KindInfo, Origin, Workload } from "./types";
 import { usePrefs } from "./prefs";
 import { useSim } from "./useSim";
 
@@ -24,16 +38,20 @@ function Workbench() {
   const [catalog, setCatalog] = useState<KindInfo[]>([]);
   const [templates, setTemplates] = useState<DesignPayload[]>([]);
   const [incidents, setIncidents] = useState<DesignPayload[]>([]);
-  const [saved, setSaved] = useState<DesignPayload[]>([]);
+  const [home, setHome] = useState<HomePayload | null>(null);
+  const [place, setPlace] = useState<"home" | "bench">("home");
+  const [origin, setOrigin] = useState<Origin>({ kind: "draft", ref: null });
   const [nodes, setNodes, onNodesChange] = useNodesState<ArchNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<ArchEdge>([]);
-  const [name, setName] = useState("Web con caché");
+  const [name, setName] = useState("Proyecto");
   const [workload, setWorkload] = useState<Workload>({ rps: 220, read_ratio: 0.9 });
   const [story, setStory] = useState("");
+  const [notice, setNotice] = useState("");
   const [fix, setFix] = useState<Fix | null>(null);
   const [savedId, setSavedId] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [bootError, setBootError] = useState<string | null>(null);
+  const [homeError, setHomeError] = useState<string | null>(null);
   const [viewToken, setViewToken] = useState(0);
   const [selection, setSelection] = useState<{ nodeId: string | null; edgeId: string | null }>({
     nodeId: null,
@@ -50,11 +68,19 @@ function Workbench() {
   });
   payloadRef.current = toDesign(name, nodes, edges, workload, story, fix);
   const sim = useSim(() => payloadRef.current, t.simFail);
-  const openRef = useRef<(design: DesignPayload, asSaved: boolean) => void>(() => {});
+  const openRef = useRef<(design: DesignPayload, asSaved: boolean, next: Origin) => void>(() => {});
   const playTimer = useRef(0);
-  const sourceRef = useRef<{ slug: string | null; saved: boolean }>({ slug: "web-cache", saved: false });
+  const placeRef = useRef(place);
+  placeRef.current = place;
+  const originRef = useRef(origin);
+  originRef.current = origin;
+  const loaded = useRef<Origin>({ kind: "draft", ref: null });
+  const recoverAfter = useRef<number | null>(null);
+  const busy = useRef(false);
+  const snapRef = useRef(sim.snap);
+  snapRef.current = sim.snap;
 
-  openRef.current = (design, asSaved) => {
+  openRef.current = (design, asSaved, next) => {
     window.clearTimeout(playTimer.current);
     const graph = fromDesign(design);
     setNodes(graph.nodes);
@@ -62,14 +88,18 @@ function Workbench() {
     setName(design.name);
     setWorkload(design.workload);
     setStory(design.story || "");
+    setNotice("");
     setFix(design.fix ?? null);
-    sourceRef.current = { slug: asSaved ? null : design.slug ?? null, saved: asSaved };
+    setOrigin(next);
+    originRef.current = next;
+    loaded.current = next;
     setSavedId(asSaved ? design.id ?? null : null);
     setSelection({ nodeId: null, edgeId: null });
     setViewToken((value) => value + 1);
+    recoverAfter.current = null;
     sim.setPlaying(false);
     sim.reset();
-    if (design.fix && !asSaved) {
+    if (design.fix && !asSaved && placeRef.current === "bench") {
       playTimer.current = window.setTimeout(() => sim.setPlaying(true), 80);
     }
   };
@@ -78,26 +108,24 @@ function Workbench() {
     let cancel = false;
     void (async () => {
       try {
-        const [nextCatalog, nextTemplates, nextIncidents, nextSaved] = await Promise.all([
+        const [nextCatalog, nextTemplates, nextIncidents, nextHome] = await Promise.all([
           getCatalog(),
           getTemplates(),
           getIncidents(),
-          getDesigns(),
+          getHome(),
         ]);
         if (cancel) return;
         setCatalog(nextCatalog);
         setTemplates(nextTemplates);
         setIncidents(nextIncidents);
-        setSaved(nextSaved);
-        const source = sourceRef.current;
-        const match =
-          !source.saved && source.slug
-            ? [...nextTemplates, ...nextIncidents].find((item) => item.slug === source.slug)
-            : undefined;
-        if (match) openRef.current(match, false);
-        else if (!ready) {
-          const first = nextTemplates.find((item) => item.slug === "web-cache") ?? nextTemplates[0];
-          if (first) openRef.current(first, false);
+        setHome(nextHome);
+        const current = loaded.current;
+        if (current.kind === "study") {
+          const match = nextIncidents.find((item) => item.slug === current.ref);
+          if (match) openRef.current(match, false, current);
+        } else if (current.kind === "base") {
+          const match = nextTemplates.find((item) => item.slug === current.ref);
+          if (match) openRef.current(match, false, current);
         }
         setReady(true);
         setBootError(null);
@@ -112,6 +140,7 @@ function Workbench() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (placeRef.current !== "bench") return;
       const tag = (event.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (event.code !== "Space") return;
@@ -122,7 +151,39 @@ function Workbench() {
     return () => window.removeEventListener("keydown", onKey);
   }, [sim.setPlaying]);
 
-  if (!ready) {
+  useEffect(() => {
+    const slug = origin.kind === "study" ? origin.ref : null;
+    if (!slug || recoverAfter.current === null || !sim.snap) return;
+    if (sim.time <= recoverAfter.current) return;
+    if (sim.snap.global.error_rate > 0.05) return;
+    recoverAfter.current = null;
+    void resolveStudy(slug)
+      .then((next) => {
+        setHome(next);
+        setNotice(t.caseResolved);
+      })
+      .catch((err) => {
+        sim.setError(err instanceof Error ? err.message : t.homeFail);
+      });
+  }, [origin, sim.snap, sim.time, sim.setError, t.caseResolved, t.homeFail]);
+
+  useEffect(() => {
+    if (place !== "bench" || origin.kind !== "project" || !origin.ref || !sim.snap) return;
+    const id = origin.ref;
+    const global = sim.snap.global;
+    const timer = window.setTimeout(() => {
+      void putRun(id, {
+        bottleneck: global.bottleneck,
+        error_rate: global.error_rate,
+        p95_ms: global.p95_ms,
+      }).catch((err) => {
+        sim.setError(err instanceof Error ? err.message : t.saveFail);
+      });
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [place, origin.kind, origin.ref, sim.snap, sim.setError, t.saveFail]);
+
+  if (!ready || !home) {
     return (
       <main className="boot">
         <p className="kicker">Arquilab</p>
@@ -136,25 +197,35 @@ function Workbench() {
     if (!connection.source || !connection.target) return;
     const source = nodes.find((node) => node.id === connection.source);
     const target = nodes.find((node) => node.id === connection.target);
-    setEdges((current) =>
-      addEdge(
-        {
-          ...connection,
-          id: `e-${crypto.randomUUID().slice(0, 8)}`,
-          type: "arch",
-          data: edgeDefaults(source?.data.kind, target?.data.kind),
-        },
-        current,
-      ),
-    );
+    const id = `e-${Math.random().toString(36).slice(2, 10)}`;
+    const data = edgeDefaults(source?.data.kind, target?.data.kind);
+    setEdges((current) => addEdge({ ...connection, id, type: "arch", data }, current));
   };
 
-  const open = (design: DesignPayload, asSaved: boolean) => openRef.current(design, asSaved);
+  const group = origin.kind === "study" ? t.study : origin.kind === "base" ? t.baseWord : t.project;
+  const backName = origin.kind === "study" ? caseTitle(name) : name;
 
   return (
     <LiveContext.Provider value={{ snap: sim.snap, playing: sim.playing }}>
-      <div className="app">
+      {place === "home" && (
+        <Home
+          home={home}
+          templates={templates}
+          error={homeError}
+          onContinue={() => void guard(continueLast)}
+          onOpenStudy={(slug) => void guard(() => openStudy(slug))}
+          onOpenProject={(id) => void guard(() => openProject(id))}
+          onOpenBase={(design) => void guard(() => openBase(design))}
+          onCreate={() => blank(t.projectName)}
+          onDelete={(id) => void guard(() => deleteProject(id))}
+          onImport={(file) => void guard(() => importJson(file))}
+        />
+      )}
+      <div className={place === "bench" ? "app" : "app is-hidden"} aria-hidden={place !== "bench"}>
         <TopBar
+          group={group}
+          backName={backName}
+          onHome={() => void goHome()}
           name={name}
           workload={workload}
           playing={sim.playing}
@@ -166,6 +237,7 @@ function Workbench() {
           onWorkload={setWorkload}
           onPlay={() => sim.setPlaying((value) => !value)}
           onReset={() => {
+            recoverAfter.current = null;
             sim.reset();
             sim.setPlaying(false);
           }}
@@ -181,25 +253,21 @@ function Workbench() {
             setEdges(next.edges);
             setWorkload(next.workload);
             setStory(next.story);
+            setNotice("");
             setFix(null);
+            recoverAfter.current = null;
             sim.reset();
           }}
           onSave={() => void save()}
           onExport={exportJson}
-          onImport={(file) => void importJson(file)}
+          onImport={(file) => void guard(() => importJson(file))}
         />
         <Sidebar
           catalog={catalog}
-          templates={templates}
-          incidents={incidents}
-          saved={saved}
           onAdd={(kind) => {
             setNodes((current) => [...current, makeNode(kind, current.length, current)]);
             setViewToken((value) => value + 1);
           }}
-          onOpen={open}
-          onDelete={(id) => void deleteSaved(id)}
-          onBlank={blank}
         />
         <FlowCanvas
           nodes={nodes}
@@ -209,6 +277,7 @@ function Workbench() {
           onConnect={onConnect}
           viewToken={viewToken}
           story={story}
+          notice={notice}
           fix={fix}
           onFix={applyFix}
           onSelect={(next) =>
@@ -233,6 +302,86 @@ function Workbench() {
     </LiveContext.Provider>
   );
 
+  function canvasMatches(next: Origin) {
+    return loaded.current.kind === next.kind && loaded.current.ref === next.ref && next.ref !== null;
+  }
+
+  function enter(next: Origin, design: DesignPayload, asSaved: boolean) {
+    if (canvasMatches(next)) {
+      placeRef.current = "bench";
+      setPlace("bench");
+      setViewToken((value) => value + 1);
+      return;
+    }
+    placeRef.current = "bench";
+    setPlace("bench");
+    openRef.current(design, asSaved, next);
+  }
+
+  async function guard(task: () => Promise<void> | void) {
+    if (busy.current) return;
+    busy.current = true;
+    try {
+      await task();
+    } finally {
+      busy.current = false;
+    }
+  }
+
+  async function openStudy(slug: string) {
+    const design = incidents.find((item) => item.slug === slug);
+    if (!design) return;
+    try {
+      setHome(await remember("study", slug));
+      enter({ kind: "study", ref: slug }, design, false);
+      setHomeError(null);
+    } catch (err) {
+      setHomeError(err instanceof Error ? err.message : t.homeFail);
+    }
+  }
+
+  async function openProject(id: string) {
+    try {
+      const next = { kind: "project" as const, ref: id };
+      if (canvasMatches(next)) {
+        setHome(await remember("project", id));
+        placeRef.current = "bench";
+        setPlace("bench");
+        setViewToken((value) => value + 1);
+        setHomeError(null);
+        return;
+      }
+      const [design, nextHome] = await Promise.all([getDesign(id), remember("project", id)]);
+      setHome(nextHome);
+      enter(next, design, true);
+      setHomeError(null);
+    } catch (err) {
+      setHomeError(err instanceof Error ? err.message : t.homeFail);
+    }
+  }
+
+  async function openBase(design: DesignPayload) {
+    if (!design.slug) return;
+    try {
+      setHome(await remember("base", design.slug));
+      enter({ kind: "base", ref: design.slug }, design, false);
+      setHomeError(null);
+    } catch (err) {
+      setHomeError(err instanceof Error ? err.message : t.homeFail);
+    }
+  }
+
+  async function continueLast() {
+    const resume = home?.resume;
+    if (!resume) return;
+    if (resume.kind === "study") await openStudy(resume.ref);
+    else if (resume.kind === "project") await openProject(resume.ref);
+    else {
+      const design = templates.find((item) => item.slug === resume.ref);
+      if (design) await openBase(design);
+    }
+  }
+
   function applyFix() {
     if (!fix) return;
     const next = applyLocalFix(nodes, edges, workload, fix);
@@ -240,7 +389,12 @@ function Workbench() {
     setEdges(next.edges);
     setWorkload(next.workload);
     setStory("");
+    setNotice("");
     setFix(null);
+    if (origin.kind === "study" && origin.ref) {
+      recoverAfter.current = sim.time;
+      sim.setPlaying(true);
+    }
   }
 
   function removeNode(id: string) {
@@ -249,27 +403,68 @@ function Workbench() {
     setSelection({ nodeId: null, edgeId: null });
   }
 
-  function blank() {
+  function blank(label: string) {
     const users = catalog.find((kind) => kind.type === "traffic");
+    placeRef.current = "bench";
+    setPlace("bench");
     setNodes(users ? [makeNode(users, 0, [])] : []);
     setEdges([]);
-    sourceRef.current = { slug: null, saved: false };
-    setName(t.blankName);
+    const next: Origin = { kind: "draft", ref: null };
+    setOrigin(next);
+    originRef.current = next;
+    loaded.current = next;
+    setName(label);
     setWorkload({ rps: 80, read_ratio: 0.9 });
     setStory(t.blankStory);
+    setNotice("");
     setFix(null);
     setSavedId(null);
     setViewToken((value) => value + 1);
+    recoverAfter.current = null;
     sim.setPlaying(false);
     sim.reset();
+  }
+
+  async function flushRun(id: string) {
+    const snap = snapRef.current;
+    if (!snap) return;
+    await putRun(id, {
+      bottleneck: snap.global.bottleneck,
+      error_rate: snap.global.error_rate,
+      p95_ms: snap.global.p95_ms,
+    });
+  }
+
+  async function goHome() {
+    sim.setPlaying(false);
+    try {
+      const current = originRef.current;
+      if (current.kind === "project" && current.ref) await flushRun(current.ref);
+      setHome(await getHome());
+      setHomeError(null);
+      placeRef.current = "home";
+      setPlace("home");
+    } catch (err) {
+      sim.setError(err instanceof Error ? err.message : t.homeFail);
+    }
   }
 
   async function save() {
     const payload = toDesign(name, nodes, edges, workload, story, fix);
     try {
       const stored = savedId ? await updateDesign(savedId, payload) : await createDesign(payload);
-      setSavedId(stored.id ?? null);
-      setSaved(await getDesigns());
+      const id = stored.id ?? null;
+      setSavedId(id);
+      if (id && snapRef.current) await flushRun(id);
+      if (id && originRef.current.kind !== "study") {
+        const next: Origin = { kind: "project", ref: id };
+        setOrigin(next);
+        originRef.current = next;
+        loaded.current = next;
+        setHome(await remember("project", id));
+      } else {
+        setHome(await getHome());
+      }
       sim.setError(null);
     } catch (err) {
       sim.setError(err instanceof Error ? err.message : t.saveFail);
@@ -291,24 +486,36 @@ function Workbench() {
     try {
       const raw = JSON.parse(await file.text()) as DesignPayload;
       if (!Array.isArray(raw.nodes) || !Array.isArray(raw.edges)) throw new Error(t.importShape);
-      sourceRef.current = { slug: null, saved: false };
-      open({
-        ...raw,
+      const stored = await createDesign({
         name: raw.name || t.imported,
+        nodes: raw.nodes,
+        edges: raw.edges,
         workload: raw.workload ?? { rps: 100, read_ratio: 0.9 },
         story: raw.story || "",
         fix: raw.fix ?? null,
-      }, false);
+      });
+      if (!stored.id) throw new Error(t.saveFail);
+      setHome(await remember("project", stored.id));
+      enter({ kind: "project", ref: stored.id }, stored, true);
       sim.setError(null);
+      setHomeError(null);
     } catch (err) {
-      sim.setError(err instanceof Error ? err.message : t.importFail);
+      const message = err instanceof Error ? err.message : t.importFail;
+      sim.setError(message);
+      setHomeError(message);
     }
   }
 
-  async function deleteSaved(id: string) {
+  async function deleteProject(id: string) {
     await removeDesign(id);
-    if (savedId === id) setSavedId(null);
-    setSaved(await getDesigns());
+    if (loaded.current.kind === "project" && loaded.current.ref === id) {
+      const next: Origin = { kind: "draft", ref: null };
+      loaded.current = next;
+      originRef.current = next;
+      setOrigin(next);
+      setSavedId(null);
+    }
+    setHome(await getHome());
   }
 }
 

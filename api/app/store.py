@@ -33,6 +33,36 @@ def init_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS study_marks (
+                slug TEXT PRIMARY KEY,
+                status TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS resume (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                kind TEXT NOT NULL,
+                ref TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS runs (
+                design_id TEXT PRIMARY KEY,
+                bottleneck TEXT,
+                error_rate REAL NOT NULL,
+                p95_ms REAL NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
 
 
 def list_designs() -> list[Design]:
@@ -70,7 +100,100 @@ def update_design(design_id: str, design: Design) -> Design | None:
 def delete_design(design_id: str) -> bool:
     with connect() as conn:
         cur = conn.execute("DELETE FROM designs WHERE id = ?", (design_id,))
+        conn.execute("DELETE FROM runs WHERE design_id = ?", (design_id,))
+        conn.execute(
+            "DELETE FROM resume WHERE id = 1 AND kind = 'project' AND ref = ?",
+            (design_id,),
+        )
         return cur.rowcount > 0
+
+
+def list_marks() -> dict[str, str]:
+    with connect() as conn:
+        rows = conn.execute("SELECT slug, status FROM study_marks").fetchall()
+    return {row["slug"]: row["status"] for row in rows}
+
+
+def mark_study(slug: str, status: str) -> str:
+    with connect() as conn:
+        row = conn.execute("SELECT status FROM study_marks WHERE slug = ?", (slug,)).fetchone()
+        if row is not None and row["status"] == "resolved" and status != "resolved":
+            return "resolved"
+        conn.execute(
+            """
+            INSERT INTO study_marks (slug, status, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(slug) DO UPDATE SET
+                status = excluded.status,
+                updated_at = excluded.updated_at
+            """,
+            (slug, status, _now()),
+        )
+    return status
+
+
+def get_resume() -> dict[str, str] | None:
+    with connect() as conn:
+        row = conn.execute("SELECT kind, ref FROM resume WHERE id = 1").fetchone()
+    if row is None:
+        return None
+    return {"kind": row["kind"], "ref": row["ref"]}
+
+
+def set_resume(kind: str, ref: str) -> None:
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO resume (id, kind, ref, updated_at)
+            VALUES (1, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                kind = excluded.kind,
+                ref = excluded.ref,
+                updated_at = excluded.updated_at
+            """,
+            (kind, ref, _now()),
+        )
+
+
+def clear_resume() -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM resume WHERE id = 1")
+
+
+def save_run(design_id: str, bottleneck: str | None, error_rate: float, p95_ms: float) -> dict:
+    cleaned = bottleneck.strip() if bottleneck else ""
+    name = cleaned or None
+    now = _now()
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO runs (design_id, bottleneck, error_rate, p95_ms, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(design_id) DO UPDATE SET
+                bottleneck = excluded.bottleneck,
+                error_rate = excluded.error_rate,
+                p95_ms = excluded.p95_ms,
+                updated_at = excluded.updated_at
+            """,
+            (design_id, name, error_rate, p95_ms, now),
+        )
+    return {"bottleneck": name, "error_rate": error_rate, "p95_ms": p95_ms, "updated_at": now}
+
+
+def list_runs() -> dict[str, dict]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT design_id, bottleneck, error_rate, p95_ms, updated_at FROM runs"
+        ).fetchall()
+    return {
+        row["design_id"]: {
+            "bottleneck": row["bottleneck"],
+            "error_rate": row["error_rate"],
+            "p95_ms": row["p95_ms"],
+            "updated_at": row["updated_at"],
+        }
+        for row in rows
+    }
 
 
 def _write(design: Design) -> None:

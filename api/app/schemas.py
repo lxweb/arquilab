@@ -123,3 +123,18 @@ class KindInfo(BaseModel):
     label: str
     blurb: str
     defaults: NodeConfig
+
+
+class OpenRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    kind: Literal["study", "project", "base"]
+    ref: str
+
+
+class RunReport(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    bottleneck: str | None = None
+    error_rate: float = 0
+    p95_ms: float = 0

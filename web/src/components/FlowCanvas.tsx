@@ -26,6 +26,7 @@ type Props = {
   onConnect: (connection: Connection) => void;
   viewToken: number;
   story: string;
+  notice: string;
   fix: Fix | null;
   onFix: () => void;
   onSelect: (selection: { nodeId: string | null; edgeId: string | null }) => void;
@@ -73,10 +74,11 @@ export function FlowCanvas(props: Props) {
           nodeColor={() => (light ? "#c4a27a" : "#6a533c")}
         />
         <FitView token={props.viewToken} />
-        {props.story && (
+        {(props.story || props.notice) && (
           <Panel position="top-left">
             <div className="story">
-              <p>{props.story}</p>
+              {props.story && <p>{props.story}</p>}
+              {props.notice && <p className="resolved-note">{props.notice}</p>}
               {props.fix && (
                 <button type="button" className="primary" onClick={props.onFix}>
                   {t.applyFix}

@@ -18,10 +18,10 @@ Los diseños que guardás quedan en un volumen de Docker (`arquilab_data`). No h
 
 ## Primera mirada
 
-1. Entrá con la plantilla **Web con caché** y apretá **Tráfico**.
+1. En Estudio abrí **Caché fría**. El tráfico arranca solo: mirá cómo se hunde Postgres y apretá **Aplicar el arreglo**. Cuando el error baja, el caso queda resuelto.
 2. Subí los req/s hasta que alguna caja pase de verde a ámbar y después a rojo.
-3. Abrí **Caché fría** en Incidentes, mirá cómo se hunde Postgres y apretá **Aplicar el arreglo**.
-4. **Romper** hace una versión rápida de eso sobre el diseño que tengas abierto.
+3. **Crear proyecto** abre un lienzo vacío. **Partir de una base** incluye Web con caché. **Guardar** lo deja en la lista, con el componente que se satura primero.
+4. **Romper** hace una versión rápida de un incidente sobre el diseño que tengas abierto. **←** vuelve a la puerta.
 
 Espacio manda o pausa el tráfico. Supr borra la caja o el cable seleccionado.
 

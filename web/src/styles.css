@@ -111,6 +111,8 @@ button.on, button.play { box-shadow: inset 0 0 0 1px rgba(26, 22, 18, 0.25); }
 
 .topbar {
   grid-area: top;
+  position: relative;
+  z-index: 5;
   display: flex;
   align-items: flex-end;
   gap: 16px;
@@ -161,6 +163,36 @@ button.on, button.play { box-shadow: inset 0 0 0 1px rgba(26, 22, 18, 0.25); }
 .stepper button, .speeds button { padding: 0.25rem 0.55rem; }
 
 .ratio input { width: 120px; accent-color: var(--copper); }
+
+.hint { position: relative; }
+.hint-label {
+  width: fit-content;
+  border-bottom: 1px dotted var(--paper-dim);
+  cursor: help;
+}
+.hint-bubble {
+  position: absolute;
+  z-index: 20;
+  left: 0;
+  top: calc(100% + 8px);
+  width: max-content;
+  max-width: 260px;
+  padding: 8px 10px;
+  border: 1px solid var(--card-line);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--paper);
+  font-size: 12px;
+  line-height: 1.4;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.hint:hover .hint-bubble,
+.hint:focus-within .hint-bubble {
+  opacity: 1;
+  visibility: visible;
+}
 .live-read {
   display: flex;
   flex-direction: column;
@@ -346,9 +378,124 @@ button.on, button.play { box-shadow: inset 0 0 0 1px rgba(26, 22, 18, 0.25); }
   letter-spacing: -0.04em;
 }
 
+.app.is-hidden { display: none; }
+
+.back {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  border: 0;
+  border-radius: 12px;
+  padding: 2px 8px 2px 0;
+  text-align: left;
+}
+.back strong {
+  font-family: var(--display);
+  font-size: 22px;
+  font-weight: 560;
+  letter-spacing: -0.03em;
+  color: var(--paper);
+}
+.back:hover strong { color: var(--copper); }
+
+.resolved-note { color: var(--ok); margin: 0; }
+
+.home {
+  min-height: 100%;
+  padding: 36px 40px 72px;
+  max-width: 1080px;
+  margin: 0 auto;
+}
+.home-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 24px;
+}
+.home h1 {
+  margin: 6px 0 8px;
+  font-family: var(--display);
+  font-weight: 560;
+  font-size: 68px;
+  letter-spacing: -0.045em;
+  line-height: 0.9;
+}
+.lede {
+  max-width: 46ch;
+  margin: 0;
+  color: var(--paper-dim);
+  font-size: 16px;
+  line-height: 1.45;
+}
+.continue {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  margin: 28px 0 8px;
+  padding: 16px 18px;
+  border-radius: 16px;
+  text-align: left;
+  background: var(--copper);
+  color: var(--ink);
+  border-color: transparent;
+}
+.continue .kicker, .continue em { color: var(--ink); opacity: 0.72; font-style: normal; }
+.continue strong {
+  font-family: var(--display);
+  font-size: 28px;
+  font-weight: 560;
+  letter-spacing: -0.03em;
+}
+.continue em { margin-left: auto; font-family: var(--mono); font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; }
+.continue:hover { background: var(--copper-hot); }
+.home-error { margin: 12px 0 0; }
+.shelves {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 36px;
+  margin-top: 28px;
+}
+.shelf h2 {
+  margin: 6px 0 8px;
+  font-family: var(--display);
+  font-weight: 560;
+  font-size: 32px;
+  letter-spacing: -0.03em;
+}
+.next-line { margin: 12px 0 0; color: var(--copper); font-size: 14px; }
+.path, .project-list { list-style: none; display: flex; flex-direction: column; gap: 8px; margin: 12px 0 0; padding: 0; }
+.path button, .project-card {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  border-radius: 14px;
+  padding: 10px 12px;
+  text-align: left;
+}
+.path .status, .project-card span { color: var(--paper-dim); font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; }
+.path li.started .status { color: var(--busy); }
+.path li.resolved .status { color: var(--ok); }
+.path li.next button { border-color: var(--copper); background: var(--glow); }
+.home-actions, .bases { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.project-row { display: flex; gap: 8px; align-items: stretch; }
+.project-card { flex: 1; }
+.bases-kicker { margin-top: 22px; }
+
 @media (max-width: 1180px) {
   .app { grid-template-columns: 200px minmax(320px, 1fr) 240px; }
   .brand h1 { font-size: 24px; }
+}
+
+@media (max-width: 800px) {
+  .home { padding: 24px 16px 48px; }
+  .home h1 { font-size: 48px; }
+  .shelves { grid-template-columns: 1fr; }
+  .continue { flex-wrap: wrap; }
+  .continue em { margin-left: 0; }
 }
 
 @media (max-width: 900px) {

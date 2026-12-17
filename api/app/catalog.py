@@ -283,8 +283,20 @@ def templates(lang: str = "es") -> list[Design]:
     return [web_cache(lang), cola(lang), monolito(lang), micro(lang)]
 
 
+STUDY_ORDER = ("cache-frio", "replica-caida", "tormenta")
+
+
+def study_slugs() -> list[str]:
+    return list(STUDY_ORDER)
+
+
 def incidents(lang: str = "es") -> list[Design]:
-    return [cache_frio(lang), replica_caida(lang), tormenta(lang)]
+    built = {
+        "cache-frio": cache_frio(lang),
+        "replica-caida": replica_caida(lang),
+        "tormenta": tormenta(lang),
+    }
+    return [built[slug] for slug in STUDY_ORDER]
 
 
 def find_blueprint(slug: str, lang: str = "es") -> Design | None:

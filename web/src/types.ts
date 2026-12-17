@@ -109,6 +109,39 @@ export type KindInfo = {
   defaults: NodeConfig;
 };
 
+export type StudyStatus = "new" | "started" | "resolved";
+
+export type HomeResume = {
+  kind: "study" | "project" | "base";
+  ref: string;
+  name: string;
+};
+
+export type ProjectRun = {
+  bottleneck: string | null;
+  error_rate: number;
+  p95_ms: number;
+  updated_at: string;
+};
+
+export type HomeProject = {
+  id: string;
+  name: string;
+  updated_at: string | null;
+  run: ProjectRun | null;
+};
+
+export type HomePayload = {
+  resume: HomeResume | null;
+  study: Array<{ slug: string; name: string; status: StudyStatus }>;
+  projects: HomeProject[];
+};
+
+export type Origin = {
+  kind: "study" | "project" | "base" | "draft";
+  ref: string | null;
+};
+
 export type SimState = {
   q?: Record<string, number>;
   backlog?: Record<string, number>;

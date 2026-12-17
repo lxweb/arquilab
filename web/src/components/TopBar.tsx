@@ -3,6 +3,9 @@ import { usePrefs } from "../prefs";
 import type { Snapshot, Workload } from "../types";
 
 type Props = {
+  group: string;
+  backName: string;
+  onHome: () => void;
   name: string;
   workload: Workload;
   playing: boolean;
@@ -27,16 +30,19 @@ export function TopBar(props: Props) {
   return (
     <header className="topbar">
       <div className="brand">
-        <p className="kicker">{t.kicker}</p>
-        <h1>Arquilab</h1>
+        <button type="button" className="back" onClick={props.onHome} aria-label={t.backTo(props.backName)}>
+          <span className="kicker">Arquilab · {props.group}</span>
+          <strong>← {props.backName}</strong>
+        </button>
       </div>
       <label className="name">
         <span className="kicker">{t.design}</span>
         <input value={props.name} onChange={(event) => props.onName(event.target.value)} />
       </label>
       <div className="traffic">
-        <div className="stepper compact">
-          <span>req/s</span>
+        <div className="stepper compact hint">
+          <span className="hint-label">req/s</span>
+          <span className="hint-bubble" role="tooltip">{t.rpsHint}</span>
           <div>
             <button type="button" onClick={() => props.onWorkload({ ...props.workload, rps: Math.max(0, props.workload.rps - 10) })}>
               −
@@ -55,8 +61,9 @@ export function TopBar(props: Props) {
             </button>
           </div>
         </div>
-        <label className="ratio">
-          {t.reads(Math.round(props.workload.read_ratio * 100))}
+        <label className="ratio hint">
+          <span className="hint-label">{t.reads(Math.round(props.workload.read_ratio * 100))}</span>
+          <span className="hint-bubble" role="tooltip">{t.readsHint}</span>
           <input
             type="range"
             min={0}
