@@ -1,3 +1,4 @@
+from app.aws_services import apply_node
 from app.copybook import text
 from app.schemas import (
     Design,
@@ -62,7 +63,9 @@ def kinds(lang: str = "es") -> list[KindInfo]:
 
 def N(node_id: str, kind: NodeType, name: str, x: float, y: float, **cfg) -> DesignNode:
     fault = cfg.pop("fault", None)
-    return DesignNode(
+    service = cfg.pop("service", "")
+    service_config = cfg.pop("service_config", None) or {}
+    node = DesignNode(
         id=node_id,
         type=kind,
         name=name,
@@ -70,7 +73,11 @@ def N(node_id: str, kind: NodeType, name: str, x: float, y: float, **cfg) -> Des
         y=y,
         config=config_for(kind, **cfg),
         fault=FaultModel(**fault) if fault else FaultModel(),
+        service=service,
+        service_config=service_config,
     )
+    apply_node(node)
+    return node
 
 
 def E(
@@ -433,8 +440,8 @@ def aws_architectures(lang: str = "es") -> list[Design]:
         workload=Workload(rps=160, read_ratio=1),
         nodes=[
             N("users", "traffic", copy["users"], 40, 180),
-            N("gw", "gateway", "Entrada", 340, 180, rate_limit_rps=80, latency_ms=3),
-            N("api", "app", "Servicio", 680, 180, replicas=2, capacity_rps=120, latency_ms=20, max_queue=40),
+            N("gw", "gateway", "API Gateway", 340, 180, service="apigateway", service_config={"rate_rps": 80}),
+            N("api", "app", "EC2", 680, 180, service="ec2", service_config={"instance_type": "m7g.large", "count": 1, "duration_ms": 20}),
         ],
         edges=[E("e1", "users", "gw"), E("e2", "gw", "api")],
     )
@@ -446,7 +453,7 @@ def aws_architectures(lang: str = "es") -> list[Design]:
         workload=Workload(rps=20, read_ratio=1),
         nodes=[
             N("users", "traffic", copy["users"], 40, 180),
-            N("api", "app", "Servicio", 360, 180, replicas=2, capacity_rps=80, latency_ms=12, max_queue=40),
+            N("api", "app", "Lambda", 360, 180, service="lambda", service_config={"memory_mb": 1769, "duration_ms": 12, "timeout_s": 3, "concurrency": 10}),
             N("ext", "external", "Proveedor", 720, 180, capacity_rps=12, latency_ms=40, max_queue=4),
         ],
         edges=[
@@ -462,9 +469,9 @@ def aws_architectures(lang: str = "es") -> list[Design]:
         workload=Workload(rps=30, read_ratio=1),
         nodes=[
             N("users", "traffic", copy["users"], 40, 180),
-            N("api", "app", "Servicio", 320, 180, replicas=2, capacity_rps=80, latency_ms=12),
-            N("queue", "queue", "Cola", 600, 180, max_queue=5000),
-            N("worker", "worker", "Worker", 900, 180, replicas=4, capacity_rps=20, latency_ms=25),
+            N("api", "app", "Acepta", 320, 180, service="lambda", service_config={"memory_mb": 1769, "duration_ms": 12, "timeout_s": 3, "concurrency": 10}),
+            N("queue", "queue", "SQS", 600, 180, service="sqs", service_config={"queue_type": "standard"}),
+            N("worker", "app", "Consume", 900, 180, service="lambda", service_config={"memory_mb": 1769, "duration_ms": 25, "timeout_s": 3, "concurrency": 8}),
         ],
         edges=[E("e1", "users", "api"), E("e2", "api", "queue"), E("e3", "queue", "worker")],
     )
@@ -476,8 +483,8 @@ def aws_architectures(lang: str = "es") -> list[Design]:
         workload=Workload(rps=70, read_ratio=1),
         nodes=[
             N("users", "traffic", copy["users"], 40, 180),
-            N("lb", "lb", "Balanceador", 340, 180),
-            N("api", "app", "Servicio", 680, 180, replicas=3, capacity_rps=80, latency_ms=18, max_queue=40),
+            N("lb", "lb", "ALB", 340, 180, service="alb"),
+            N("api", "app", "EC2", 680, 180, service="ec2", service_config={"instance_type": "m7g.medium", "count": 3, "duration_ms": 18}),
         ],
         edges=[E("e1", "users", "lb"), E("e2", "lb", "api")],
         schedules=[
@@ -492,15 +499,10 @@ def aws_architectures(lang: str = "es") -> list[Design]:
         workload=Workload(rps=60, read_ratio=1),
         nodes=[
             N("users", "traffic", copy["users"], 40, 180),
-            N("lb", "lb", "Balanceador", 320, 180),
-            N("a", "app", "Nodo A", 620, 40, replicas=1, capacity_rps=80, latency_ms=8, max_queue=20),
-            N("b", "app", "Nodo B", 620, 180, replicas=1, capacity_rps=80, latency_ms=8, max_queue=20),
-            N("c", "app", "Nodo C", 620, 320, replicas=1, capacity_rps=80, latency_ms=8, max_queue=20),
+            N("api", "app", "Lambda", 340, 180, service="lambda", service_config={"memory_mb": 1769, "duration_ms": 8, "timeout_s": 3, "concurrency": 10}),
+            N("table", "db", "DynamoDB", 680, 180, service="dynamodb", service_config={"rcu": 150, "wcu": 40, "consistency": "strong"}),
         ],
-        edges=[E("e1", "users", "lb"), E("e2", "lb", "a"), E("e3", "lb", "b"), E("e4", "lb", "c")],
-        schedules=[
-            Schedule(id="s1", target="node", target_id="c", kind="down", start_s=1, duration_s=2),
-        ],
+        edges=[E("e1", "users", "api"), E("e2", "api", "table")],
     )
     web = Design(
         slug="aws-web",
@@ -510,13 +512,13 @@ def aws_architectures(lang: str = "es") -> list[Design]:
         workload=Workload(rps=220, read_ratio=0.9),
         nodes=[
             N("users", "traffic", copy["users"], 0, 180),
-            N("cdn", "cdn", "CloudFront", 260, 180, hit_rate=0.55, latency_ms=18),
-            N("lb", "lb", "ALB", 520, 180),
-            N("api", "app", "Fargate", 800, 180, replicas=2, capacity_rps=90, latency_ms=28, max_queue=160),
-            N("cache", "cache", "ElastiCache", 1100, 40, hit_rate=0.92, latency_ms=2),
-            N("db", "db", "RDS", 1420, 220, capacity_rps=100, latency_ms=8, write_latency_ms=16, write_capacity_factor=0.5, max_queue=80),
-            N("queue", "queue", "SQS", 1100, 360, max_queue=5000),
-            N("worker", "worker", "Worker", 1420, 360, replicas=2, capacity_rps=30, latency_ms=30),
+            N("cdn", "cdn", "CloudFront", 260, 180, service="cloudfront", service_config={"hit_rate": 0.55}),
+            N("lb", "lb", "ALB", 520, 180, service="alb"),
+            N("api", "app", "Fargate", 800, 180, service="fargate", service_config={"vcpu": 1, "memory_gb": 2, "desired": 3, "duration_ms": 28}),
+            N("cache", "cache", "ElastiCache", 1100, 40, service="elasticache", service_config={"node_type": "cache.t4g.micro", "nodes": 1, "hit_rate": 0.92}),
+            N("db", "db", "RDS", 1420, 220, service="rds", service_config={"instance_class": "db.m7g.large", "storage_gb": 20}),
+            N("queue", "queue", "SQS", 1100, 360, service="sqs", service_config={"queue_type": "standard"}),
+            N("worker", "app", "Lambda", 1420, 360, service="lambda", service_config={"memory_mb": 1769, "duration_ms": 30, "timeout_s": 3, "concurrency": 6}),
         ],
         edges=[
             E("e1", "users", "cdn"),

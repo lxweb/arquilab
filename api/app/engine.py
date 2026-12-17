@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.aws_services import apply_services
 from app.schemas import Design, DesignEdge, DesignNode, FaultModel
 
 OPS = ("read", "write")
@@ -90,6 +91,7 @@ def _sanitize(design: Design) -> Design:
     ]
     design.workload.rps = max(0.0, float(design.workload.rps))
     design.workload.read_ratio = min(1.0, max(0.0, float(design.workload.read_ratio)))
+    apply_services(design)
     return design
 
 

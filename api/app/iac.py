@@ -25,6 +25,30 @@ TABLE = {
 }
 
 SKIP = {"traffic", "external"}
+AWS_TF = {
+    "ec2": "aws_instance",
+    "lambda": "aws_lambda_function",
+    "fargate": "aws_ecs_service",
+    "rds": "aws_db_instance",
+    "elasticache": "aws_elasticache_cluster",
+    "sqs": "aws_sqs_queue",
+    "dynamodb": "aws_dynamodb_table",
+    "cloudfront": "aws_cloudfront_distribution",
+    "alb": "aws_lb",
+    "apigateway": "aws_apigatewayv2_api",
+}
+AWS_CFN = {
+    "ec2": "AWS::EC2::Instance",
+    "lambda": "AWS::Lambda::Function",
+    "fargate": "AWS::ECS::Service",
+    "rds": "AWS::RDS::DBInstance",
+    "elasticache": "AWS::ElastiCache::CacheCluster",
+    "sqs": "AWS::SQS::Queue",
+    "dynamodb": "AWS::DynamoDB::Table",
+    "cloudfront": "AWS::CloudFront::Distribution",
+    "alb": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+    "apigateway": "AWS::ApiGatewayV2::Api",
+}
 
 
 def _safe(name: str) -> str:
@@ -56,10 +80,17 @@ def _deps(design: Design, node_id: str, slugs: dict[str, str]) -> list[str]:
 
 
 def _comment(node: DesignNode) -> str:
+    service = f" service={node.service}" if node.service else ""
     return (
         f"replicas={node.config.replicas} capacity_rps={node.config.capacity_rps} "
-        f"latency_ms={node.config.latency_ms}"
+        f"latency_ms={node.config.latency_ms}{service}"
     )
+
+
+def _tf_type(node: DesignNode, index: int) -> str:
+    if index == 0 and node.service in AWS_TF:
+        return AWS_TF[node.service]
+    return TABLE[node.type][index]
 
 
 def terraform(design: Design) -> str:
@@ -78,18 +109,21 @@ def terraform(design: Design) -> str:
         lines.append("")
     slugs = _slugs(design)
     for node in _boxes(design):
-        kind = TABLE[node.type]
         slug = slugs[node.id]
         deps = _deps(design, node.id, slugs)
         for index, provider in ((0, "aws"), (1, "google"), (2, "azurerm")):
+            kind = _tf_type(node, index)
             lines.append(f"# {_comment(node)}")
-            lines.append(f'resource "{kind[index]}" "{provider}_{slug}" {{')
+            lines.append(f'resource "{kind}" "{provider}_{slug}" {{')
             lines.append(f'  name = "{slug}"')
-            if node.type in ("app", "worker", "model", "agent", "predictor"):
+            if node.service == "fargate" or (not node.service and node.type in ("app", "worker", "model", "agent", "predictor")):
                 lines.append(f"  desired_count = {max(1, int(node.config.replicas))}")
             if deps:
-                targets = ", ".join(f"{kind[index]}.{provider}_{item}" for item in deps)
-                lines.append(f"  depends_on = [{targets}]")
+                targets = []
+                for item in deps:
+                    target = next(box for box in design.nodes if box.id == item or slugs.get(box.id) == item)
+                    targets.append(f"{_tf_type(target, index)}.{provider}_{item}")
+                lines.append(f"  depends_on = [{', '.join(targets)}]")
             lines.append("}")
             lines.append("")
     return "\n".join(lines)
@@ -101,7 +135,7 @@ def cloudformation(design: Design) -> str:
     for node in _boxes(design):
         slug = slugs[node.id]
         lines.append(f"  {slug}:")
-        lines.append(f"    Type: {TABLE[node.type][3]}")
+        lines.append(f"    Type: {AWS_CFN.get(node.service, TABLE[node.type][3])}")
         lines.append(f"    # {_comment(node)}")
         deps = _deps(design, node.id, slugs)
         if deps:

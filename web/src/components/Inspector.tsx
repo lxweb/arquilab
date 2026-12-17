@@ -1,3 +1,4 @@
+import { applyAws, AWS_PIECES, pieceFields, type AwsConfig } from "../aws";
 import { ms, pct, rps } from "../format";
 import { useLive } from "../live";
 import { usePrefs } from "../prefs";
@@ -127,14 +128,30 @@ function NodeForm({
     <section>
       <details className="about">
         <summary>{t.whatItDoes}</summary>
-        <p>{t.about[node.data.kind]}</p>
+        <p>{node.data.service ? t.awsBlurbs[node.data.service] : t.about[node.data.kind]}</p>
       </details>
       <p className="kicker">{t.box}</p>
       <label>
         <Tip label={t.name} hint={t.hints.name} />
         <input value={node.data.name} onChange={(event) => onNode(node.id, (current) => ({ ...current, data: { ...current.data, name: event.target.value } }))} />
       </label>
-      {node.data.kind !== "traffic" && (
+      {node.data.service && (
+        <ServiceFields
+          service={node.data.service}
+          values={node.data.serviceConfig ?? {}}
+          onChange={(serviceConfig) =>
+            onNode(node.id, (current) => ({
+              ...current,
+              data: {
+                ...current.data,
+                serviceConfig,
+                config: applyAws(current.data.config, current.data.service ?? "", serviceConfig),
+              },
+            }))
+          }
+        />
+      )}
+      {!node.data.service && node.data.kind !== "traffic" && (
         <>
           <Stepper
             label={t.replicas}
@@ -149,7 +166,7 @@ function NodeForm({
           <NumberField label={t.maxQueue} hint={t.hints.maxQueue} value={config.max_queue} onChange={(max_queue) => setConfig({ max_queue })} />
         </>
       )}
-      {(node.data.kind === "cache" || node.data.kind === "cdn") && (
+      {!node.data.service && (node.data.kind === "cache" || node.data.kind === "cdn") && (
         <label>
           <Tip label={t.hitRate(Math.round(config.hit_rate * 100))} hint={t.hints.hitRate} />
           <input
@@ -162,20 +179,20 @@ function NodeForm({
           />
         </label>
       )}
-      {node.data.kind === "index" && (
+      {!node.data.service && node.data.kind === "index" && (
         <label>
           <Tip label={t.hitRate(Math.round(config.hit_rate * 100))} hint={t.hints.hitRate} />
           <input type="range" min={0} max={1} step={0.01} value={config.hit_rate} onChange={(event) => setConfig({ hit_rate: Number(event.target.value) })} />
         </label>
       )}
-      {node.data.kind === "model" && (
+      {!node.data.service && node.data.kind === "model" && (
         <>
           <NumberField label={t.ttft} hint={t.hints.ttft} value={config.ttft_ms} onChange={(ttft_ms) => setConfig({ ttft_ms })} />
           <NumberField label={t.token} hint={t.hints.token} value={config.token_ms} onChange={(token_ms) => setConfig({ token_ms })} />
           <NumberField label={t.context} hint={t.hints.context} value={config.context_tokens} onChange={(context_tokens) => setConfig({ context_tokens })} />
         </>
       )}
-      {node.data.kind === "agent" && (
+      {!node.data.service && node.data.kind === "agent" && (
         <>
           <Stepper label={t.turns} hint={t.hints.turns} value={config.turns} min={1} max={8} onChange={(turns) => setConfig({ turns })} />
           <Stepper label={t.maxTurns} hint={t.hints.maxTurns} value={config.max_turns} min={1} max={8} onChange={(max_turns) => setConfig({ max_turns })} />
@@ -190,16 +207,16 @@ function NodeForm({
       {node.data.kind === "predictor" && (
         <Stepper label={t.planSteps} hint={t.hints.steps} value={config.plan_steps} min={1} max={12} onChange={(plan_steps) => setConfig({ plan_steps })} />
       )}
-      {node.data.kind === "lb" && (
+      {!node.data.service && node.data.kind === "lb" && (
         <label>
           <Tip label={t.prefix(Math.round(config.prefix_bias * 100))} hint={t.hints.prefix} />
           <input type="range" min={0} max={1} step={0.05} value={config.prefix_bias} onChange={(event) => setConfig({ prefix_bias: Number(event.target.value) })} />
         </label>
       )}
-      {node.data.kind === "gateway" && (
+      {!node.data.service && node.data.kind === "gateway" && (
         <NumberField label={t.limit} hint={t.hints.limit} value={config.rate_limit_rps} onChange={(rate_limit_rps) => setConfig({ rate_limit_rps })} />
       )}
-      {node.data.kind === "db" && (
+      {!node.data.service && node.data.kind === "db" && (
         <>
           <NumberField label={t.writeLatency} hint={t.hints.writeLatency} value={config.write_latency_ms} onChange={(write_latency_ms) => setConfig({ write_latency_ms })} />
           <label>
@@ -411,6 +428,60 @@ function Tip({ label, hint }: { label: string; hint: string }) {
       <span className="hint-label">{label}</span>
       <span className="hint-bubble" role="tooltip">{hint}</span>
     </span>
+  );
+}
+
+function ServiceFields({
+  service,
+  values,
+  onChange,
+}: {
+  service: string;
+  values: AwsConfig;
+  onChange: (values: AwsConfig) => void;
+}) {
+  const { t } = usePrefs();
+  const piece = AWS_PIECES.find((item) => item.id === service);
+  if (!piece) return null;
+  const set = (key: string, value: string | number) => {
+    const next = { ...values, [key]: value };
+    if (service === "fargate" && key === "vcpu") {
+      const choices = (pieceFields(piece, next).find((field) => field.key === "memory_gb") as { options?: { value: string }[] } | undefined)?.options ?? [];
+      if (!choices.some((option) => option.value === String(next.memory_gb))) next.memory_gb = Number(choices[0]?.value ?? 2);
+    }
+    onChange(next);
+  };
+  return (
+    <>
+      {pieceFields(piece, values).map((field) => {
+        const label = t.awsFields[field.key] ?? field.key;
+        const hint = t.awsHints[field.key] ?? "";
+        if (field.kind === "select") {
+          return (
+            <label key={field.key}>
+              <Tip label={label} hint={hint} />
+              <select value={String(values[field.key] ?? "")} onChange={(event) => set(field.key, field.key === "vcpu" || field.key === "memory_gb" ? Number(event.target.value) : event.target.value)}>
+                {field.options.map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+              </select>
+            </label>
+          );
+        }
+        if (field.kind === "range") {
+          const current = Number(values[field.key] ?? 0);
+          return (
+            <label key={field.key}>
+              <Tip label={`${label} ${Math.round(current * 100)}%`} hint={hint} />
+              <input type="range" min={field.min} max={field.max} step={field.step} value={current} onChange={(event) => set(field.key, Number(event.target.value))} />
+            </label>
+          );
+        }
+        return (
+          <NumberField key={field.key} label={label} hint={hint} value={Number(values[field.key] ?? 0)} onChange={(value) => set(field.key, value)} />
+        );
+      })}
+    </>
   );
 }
 

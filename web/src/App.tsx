@@ -17,6 +17,7 @@ import {
 import { FlowCanvas } from "./components/FlowCanvas";
 import { Home } from "./components/Home";
 import { Inspector } from "./components/Inspector";
+import { AWS_PIECES, makeServiceNode } from "./aws";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { applyLocalFix, breakDesign, edgeDefaults, fromDesign, makeNode, toDesign } from "./design";
@@ -40,7 +41,7 @@ function shotOf(source: GraphShot): GraphShot {
     nodes: source.nodes.map((node) => ({
       ...node,
       position: { ...node.position },
-      data: { ...node.data, config: { ...node.data.config }, fault: { ...node.data.fault } },
+      data: { ...node.data, config: { ...node.data.config }, fault: { ...node.data.fault }, serviceConfig: { ...(node.data.serviceConfig ?? {}) } },
     })),
     edges: source.edges.map((edge) => ({ ...edge, data: edge.data ? { ...edge.data } : edge.data })),
     workload: { ...source.workload },
@@ -75,6 +76,7 @@ function Workbench() {
   const [fix, setFix] = useState<Fix | null>(null);
   const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [objective, setObjective] = useState<Objective | null>(null);
+  const [family, setFamily] = useState("");
   const [savedId, setSavedId] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [bootError, setBootError] = useState<string | null>(null);
@@ -94,7 +96,7 @@ function Workbench() {
     story,
     fix,
   });
-  payloadRef.current = toDesign(name, nodes, edges, workload, story, fix, schedules, objective);
+  payloadRef.current = toDesign(name, nodes, edges, workload, story, fix, schedules, objective, family);
   const sim = useSim(() => payloadRef.current, t.simFail);
   const openRef = useRef<(design: DesignPayload, asSaved: boolean, next: Origin) => void>(() => {});
   const playTimer = useRef(0);
@@ -177,7 +179,7 @@ function Workbench() {
         id,
         selected: true,
         position: { x: node.position.x + 40, y: node.position.y + 40 },
-        data: { ...node.data, config: { ...node.data.config }, fault: { ...node.data.fault } },
+        data: { ...node.data, config: { ...node.data.config }, fault: { ...node.data.fault }, serviceConfig: { ...(node.data.serviceConfig ?? {}) } },
       };
     });
     const wires = data.edges.flatMap((edge) => {
@@ -203,6 +205,7 @@ function Workbench() {
     setFix(design.fix ?? null);
     setSchedules(design.schedules ?? []);
     setObjective(design.objective ?? null);
+    setFamily(design.family ?? "");
     setOrigin(next);
     originRef.current = next;
     loaded.current = next;
@@ -417,9 +420,18 @@ function Workbench() {
         />
         <Sidebar
           catalog={catalog}
+          services={family === "aws" ? AWS_PIECES : undefined}
           onAdd={(kind) => {
             rememberEdit();
             setNodes((current) => [...current, makeNode(kind, current.length, current)]);
+            setViewToken((value) => value + 1);
+          }}
+          onAddService={(piece) => {
+            const kind = catalog.find((item) => item.type === piece.kind);
+            if (!kind) return;
+            const label = piece.id ? t.awsServices[piece.id] : kind.label;
+            rememberEdit();
+            setNodes((current) => [...current, makeServiceNode(piece, label, current.length, current, kind.defaults)]);
             setViewToken((value) => value + 1);
           }}
         />
@@ -597,6 +609,7 @@ function Workbench() {
     setFix(null);
     setSchedules([]);
     setObjective(null);
+    setFamily("");
     past.current = [];
     future.current = [];
     setSavedId(null);
@@ -631,7 +644,7 @@ function Workbench() {
   }
 
   async function save() {
-    const payload = toDesign(name, nodes, edges, workload, story, fix, schedules, objective);
+    const payload = toDesign(name, nodes, edges, workload, story, fix, schedules, objective, family);
     try {
       const stored = savedId ? await updateDesign(savedId, payload) : await createDesign(payload);
       const id = stored.id ?? null;
@@ -653,7 +666,7 @@ function Workbench() {
   }
 
   function exportJson() {
-    const payload = toDesign(name, nodes, edges, workload, story, fix, schedules, objective);
+    const payload = toDesign(name, nodes, edges, workload, story, fix, schedules, objective, family);
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");

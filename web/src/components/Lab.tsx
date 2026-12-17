@@ -212,7 +212,7 @@ export function Lab({ design, objective, onObjective, showCost }: Props) {
                         </li>
                       ))}
                     </ul>
-                    {cloud.omitted.length > 0 && <span>{t.costOmit}</span>}
+                    {cloud.omitted.length > 0 && <span>{t.costOmit(cloud.omitted)}</span>}
                   </li>
                 ))}
               </ul>

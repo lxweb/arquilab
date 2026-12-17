@@ -49,6 +49,8 @@ export function fromDesign(design: DesignPayload): { nodes: ArchNode[]; edges: A
         name: node.name,
         config: fillConfig(node.config),
         fault: node.fault ?? { ...EMPTY_FAULT },
+        service: node.service ?? "",
+        serviceConfig: { ...(node.service_config ?? {}) },
       },
     })),
     edges: design.edges.map((edge) => ({
@@ -70,9 +72,11 @@ export function toDesign(
   fix: Fix | null,
   schedules: Schedule[] = [],
   objective: Objective | null = null,
+  family = "",
 ): DesignPayload {
   return {
     name: name.trim() || "Sin nombre",
+    family,
     nodes: nodes.map((node) => ({
       id: node.id,
       type: node.data.kind,
@@ -81,6 +85,8 @@ export function toDesign(
       y: node.position.y,
       config: node.data.config,
       fault: node.data.fault,
+      service: node.data.service ?? "",
+      service_config: { ...(node.data.serviceConfig ?? {}) },
     })),
     edges: edges.map((edge) => ({
       id: edge.id,

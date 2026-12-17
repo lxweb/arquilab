@@ -14,6 +14,11 @@
     "db_gp3_gb_month": 0.115,
     "cache_id": "cache.t4g.micro",
     "cache_hour": 0.016,
+    "cache": [
+      {"id": "cache.t4g.micro", "hour": 0.016},
+      {"id": "cache.t4g.small", "hour": 0.032},
+      {"id": "cache.m7g.large", "hour": 0.158}
+    ],
     "sqs_free_requests": 1000000,
     "sqs_per_request": 0.0000004,
     "alb_hour": 0.0225,

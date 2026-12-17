@@ -1,3 +1,5 @@
+import pytest
+
 from app.catalog import aws_architectures
 from tests.test_engine import run, trace
 
@@ -40,13 +42,41 @@ def test_one_replica_drops_and_the_rest_absorb_it():
     assert broken["global"]["bottleneck"] is None
 
 
-def test_a_key_value_node_can_leave_without_dropping_the_call():
-    snaps = trace(_by("aws-clave-valor"), ticks=16)
-    gone = next(item for item in snaps if item["schedule"]["time_s"] == 1.6)
-    back = next(item for item in snaps if item["schedule"]["time_s"] == 3.2)
-    assert gone["nodes"]["c"]["arrival_rps"] == 0
-    assert gone["global"]["error_rate"] == 0
-    assert back["nodes"]["c"]["arrival_rps"] > 0
+def test_dynamodb_serves_at_the_provisioned_read_capacity():
+    snap = run(_by("aws-clave-valor"), ticks=8)
+    assert snap["nodes"]["table"]["arrival_rps"] == 60
+    assert snap["nodes"]["table"]["error_rate"] == 0
+    tight = _by("aws-clave-valor").model_copy(deep=True)
+    next(node for node in tight.nodes if node.id == "table").service_config["rcu"] = 20
+    choked = run(tight, ticks=8)
+    assert choked["nodes"]["table"]["error_rate"] > 0.2
+
+
+def test_the_box_uses_the_service_size_not_a_generic_capacity():
+    from app.aws_services import apply_node
+    from app.schemas import DesignNode
+
+    ec2 = DesignNode(id="a", type="app", name="EC2", service="ec2", service_config={"instance_type": "t4g.micro", "count": 2, "duration_ms": 15})
+    apply_node(ec2)
+    assert ec2.config.capacity_rps == 20
+    assert ec2.config.replicas == 2
+    assert ec2.config.latency_ms == 15
+
+    fn = DesignNode(id="b", type="app", name="Lambda", service="lambda", service_config={"memory_mb": 128, "duration_ms": 100, "timeout_s": 30, "concurrency": 4})
+    apply_node(fn)
+    assert fn.config.latency_ms == pytest.approx(100 * 1769 / 128)
+    assert fn.config.capacity_rps == pytest.approx(min(10, 1000 / fn.config.latency_ms))
+    assert fn.config.replicas == 4
+
+    task = DesignNode(id="c", type="app", name="Fargate", service="fargate", service_config={"vcpu": 1, "memory_gb": 99, "desired": 3, "duration_ms": 28})
+    apply_node(task)
+    assert task.config.capacity_rps == 100
+    assert task.config.replicas == 3
+
+    fifo = DesignNode(id="d", type="queue", name="SQS", service="sqs", service_config={"queue_type": "fifo"})
+    apply_node(fifo)
+    assert fifo.config.capacity_rps == 3000
+    assert fifo.config.max_queue == 120000
 
 
 def test_the_aws_web_shape_stays_healthy():

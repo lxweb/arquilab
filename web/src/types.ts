@@ -64,6 +64,8 @@ export type ArchData = {
   name: string;
   config: NodeConfig;
   fault: Fault;
+  service?: string;
+  serviceConfig?: Record<string, string | number>;
 };
 
 export type EdgeData = {
@@ -120,6 +122,8 @@ export type DesignPayload = {
     y: number;
     config: NodeConfig;
     fault: Fault;
+    service?: string;
+    service_config?: Record<string, string | number>;
   }>;
   edges: Array<{
     id: string;

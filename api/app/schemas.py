@@ -63,6 +63,8 @@ class DesignNode(BaseModel):
     y: float = 0
     config: NodeConfig = Field(default_factory=NodeConfig)
     fault: FaultModel = Field(default_factory=FaultModel)
+    service: str = ""
+    service_config: dict[str, Any] = Field(default_factory=dict)
 
 
 class DesignEdge(BaseModel):
